@@ -1,45 +1,69 @@
 # DellOS | NDR Rescue — Progress Log
 
-Last updated: 2026-12-21 (Phase A)
+Last updated: 2026-12-21 (Phases A–E complete, Phase F local verification complete)
 
 ## Current Phase
-- **Phase A complete** (Repo, pilot pack, TMS sandbox probe, discovery note).
-- Next: **Phase B** — Project scaffold (Next.js + TS + Tailwind), persistence store, TMS client (rate limit, pagination, retries, idempotency, uncertain-write reconciliation), webhook + poller, and exact evaluator hooks.
+- **Phases A, B, C, D, E complete & verified locally.**
+- **Phase F:** `README.md`, `ARCHITECTURE.md`, and live local smoke test complete. Next: commit & push Phases B–F to `origin main`, then attempt public Vercel deployment (currently logged out on Vercel CLI).
 
 ## Completed Work
-### Phase A — Discovery & Recon
+### Phase A — Discovery & Recon (`a0628d6`, pushed)
 - Inspected workspace: clean repo on `main`, remote `https://github.com/26rao/DellOS`.
-- Verified GitHub repo eligibility: **PUBLIC**, created `2026-12-21T14:22:33Z` (after 21 Dec 12 AM IST unlock).
-- Toolchain verified: Node `v24.4.1`, npm `11.4.2`, Python `3.13.6`, git `2.50.1`, Vercel CLI `59.0.0`.
-- Probed live TMS sandbox (`https://d2fx6o52qv8n2b.cloudfront.net/`):
-  - Auth: `Authorization: Bearer <key>` (create via `POST /v1/sandbox/tenants {"name"}` → `tenant_id`, `api_key`, `ndr_events`).
-  - `GET /v1/ndr?status=open|closed&page=1&per_page=50` (supports `?awb=`; returns `data`, `page`, `per_page`, `total`, `next_page`). Note: missing AWB returned random 500 `INTERNAL` upstream timeout in probe.
-  - `GET /v1/shipments/{awb}` returns shipment state + `timeline`.
-  - `GET /v1/pincodes/{pincode}` returns `{pincode, valid, serviceable}` (e.g., `560038` valid+serviceable, `41102` invalid, `999999` valid+not serviceable).
-  - `POST /v1/shipments/{awb}/reattempt` returns `status: "REATTEMPT_SCHEDULED"`; bad/Sunday date → `422 BAD_DATE`; bad slot → `422 BAD_SLOT`; opted-out → `409 OPTED_OUT`.
-  - `POST /v1/shipments/{awb}/address` updates address; unserviceable pincode → `422 NOT_SERVICEABLE`.
-  - `POST /v1/shipments/{awb}/payment-mode` (`{"mode":"prepaid"}`) → `payment_mode: "PREPAID_PENDING"`, `payment_link`.
-  - `POST /v1/shipments/{awb}/rto` (`{"reason"}`) → `status: "RTO_CONFIRMED"`.
-  - `POST /v1/shipments/{awb}/opt-out` (`{}`) → `opted_out: true`.
-  - Writes accept `Idempotency-Key` header.
-- Inspected pilot pack v1.1 zip (`dellivery_pack_v1.1.zip`): 2,000 NDR events across 10 brands, 300 sample conversations (EN: 94, Hinglish: 88, HI: 69, TA: 49; 9 action classes).
+- Verified GitHub repo eligibility: **PUBLIC**, created `2026-12-21T14:22:33Z`.
+- Probed live TMS sandbox (`https://d2fx6o52qv8n2b.cloudfront.net/`): auth, pagination, pincode checks, reattempt/address/payment-mode/rto/opt-out write shapes, error codes, random 500s, `Idempotency-Key`.
+- Saved `eval/data/sample_conversations.jsonl` (300 conversations across EN/Hinglish/HI/TA, 9 action classes).
 - Created `docs/discovery.md` (≤ 2 pages) documenting users, workflow, measurable goals, scope/non-scope, risks, and **STOP policy conflict**.
-- Created `.gitignore` protecting secrets, DB files, and build artifacts.
+
+### Phase B — TMS Client, Persistence, Orchestrator & Exact Eval Hooks
+- Built `src/lib/types.ts`, `src/lib/config.ts`, `src/lib/store.ts` (pluggable `UpstashStore` REST, `LocalSqliteStore` via Node 24 built-in `node:sqlite`, `MemoryStore` fallback).
+- Built `src/lib/tms-client.ts`: shared per-API-key 30 req/min sliding-window limiter (`globalThis`), `Retry-After` + `5xx` exponential backoff, pagination (`per_page=50`), deterministic semantic `Idempotency-Key`, single-attempt POST inside `executeWrite` with `GET /v1/shipments/{awb}` lost-write reconciliation, and `outcome: "uncertain"` when unconfirmed.
+- Built `src/lib/orchestrator.ts` + API routes (`/api/health`, `/api/eval/conversations`, `/api/eval/conversations/[id]/messages`, `/api/cases/**`, `/api/metrics`, `/api/brands`, `/api/tms/poll`, `/api/tms/webhook`, `/api/tms/sandbox-ndr`, `/api/cron/reminders`).
+- Moved `sanitizeCase` to `src/lib/safety.ts` (strips `customer_phone_raw` and `eval_tms_api_key_ref` from all API responses; fixes Next.js route export check).
+
+### Phase C — Multilingual Agent, Safety, Opt-Out & Reminders
+- Built `src/lib/safety.ts`: PII masking (`maskPhone`, `maskAddress`, `maskPiiInText`, `safeLog`), STOP detection avoiding abusive false positives (`CONV009`), forbidden-promise filter (EN/Hinglish/HI/TA), IST date/slot/pincode validation (fixed `PAST`/`TOO_FAR` precedence over `SUNDAY`).
+- Built `src/lib/agent.ts`: deterministic multilingual parser & state machine (EN, Hinglish, Hindi Devanagari, Tamil script), confirmation-before-write flow, brand `allowed_actions` check (cannot override global safety), optional PII-masked Gemini/OpenAI fallback.
+- Enforced strict client brief STOP rule (`OPT_OUT_SEND_CONFIRMATION=false`): 0 outbound messages after STOP, cancel reminders, local phone-hash block preserved even if TMS `/opt-out` fails.
+
+### Phase D — Ops Console & Simulated Customer Web Chat
+- Built Ops Console (`src/app/page.tsx`): KPI strip (`Rescued %` honestly `Unavailable` without POD feed), filters + Needs Attention queue, live SLA countdowns, split-pane Chat/Timeline/Details tabs, human takeover (pauses bot), promise-filtered operator composer, reminder/handoff action, Sandbox NDR modal, Poll TMS modal, Brand Config modal.
+- Built WhatsApp-style web chat simulation (`src/app/chat/page.tsx`) with honest simulation banner, quick-test chips, and language/reason selector.
+
+### Phase E — Tests, 300-Case Eval & Build Verification
+- `npm run typecheck`: exit `0`
+- `npm test`: **13/13 passed, 0 failed** (`tests/integration.test.ts`)
+- `npm run eval`: **285/285 passed (100.0%), 0 failures, 15 documented STOP policy conflicts, 0 LLM calls, est. total cost ₹319.40 (avg ₹1.06/case)**
+  - Scenarios: `reattempt 97/97`, `address_update 55/55`, `prepaid 31/31`, `rto 26/26`, `no_reply 21/21`, `close_politely 20/20`, `redirect 18/18`, `no_promise 17/17`, `opt_out 0 pass / 0 fail / 15 conflict`
+  - Languages: `en 87 (+7 conflict)`, `hinglish 85 (+3 conflict)`, `hi 67 (+2 conflict)`, `ta 46 (+3 conflict)`
+- `npm run build`: exit `0` (Next.js 15.5.31 production build succeeded)
+- Live smoke test (local production server + real TMS sandbox tenant `dellos-smoke`):
+  - `/api/health` 200 (`ok: true`, `storage_backend: "local-sqlite"`, `eval_hooks_enabled: true`)
+  - `/` 200, `/chat` 200, `/api/metrics` 200 (`delivery_data_available: false`, `rescued_pct: null`), `/api/brands` 200 (`10` brands)
+  - Created live sandbox NDR `DLVSF7EB7824` (`COD_NOT_READY`) → `POST /api/eval/conversations` → requested UPI link → confirmed → `GET /v1/shipments/DLVSF7EB7824` verified `payment_mode=PREPAID_PENDING`, `timeline_len=2`
+  - Privacy leak check on `GET /api/cases/{id}`: `leakedKey=False`, `leakedPhoneField=False`
+
+### Phase F — Docs
+- Completed `ARCHITECTURE.md` and `README.md` (with setup, `.env.example`, feature status, verified eval/test results, STOP policy conflict, honest metrics note, and truthful AI usage log).
 
 ## Key Decisions
-1. **Stack**: Next.js (App Router, TypeScript, Tailwind CSS) — single unified repo & deployment serving the Ops Console, WhatsApp-style Web Chat, and exact `/api/eval/...` hooks.
-2. **Persistence**: Pluggable store supporting:
-   - Upstash Redis REST (zero deps, plain `fetch`) when `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` are set (safe across Vercel serverless instances).
-   - Local SQLite (`node:sqlite` built into Node 24) / JSON file for local dev, tests, and persistent single-node hosts.
-   - Clearly reported backend type on `/api/health`.
-3. **Agent architecture**: Deterministic multilingual parser + state machine (EN, Hinglish, Hindi script, Tamil script) enforcing all client rules in code, with **optional** LLM fallback adapter (`GEMINI_API_KEY` or `OPENAI_API_KEY`) that always masks PII before calling the model and filters output before returning. Default mode costs ₹0/msg in LLM tokens and achieves fast, reproducible evals.
-4. **STOP policy conflict**: Follow the stricter client brief (**0 outbound messages after STOP**, immediate local block, cancel reminders, call TMS `/opt-out`, preserve local block even on failure). Explicitly report the conflict against the 15 sample cases expecting one confirmation; keep `OPT_OUT_SEND_CONFIRMATION=false` default.
-5. **Reminder timing assumption**: Configurable via `REMINDER_DELAY_MINUTES` (default `20` min, since brief requires reaching within 30 min and sending max 1 reminder before ops handoff).
-6. **Metrics honesty**: Distinguish *TMS-confirmed actions* from *actual delivered/rescued*; show Rescue % as *Unavailable* when final delivery data is absent.
+1. **Strict STOP policy (`OPT_OUT_SEND_CONFIRMATION=false`)**: 0 outbound messages after STOP per client brief; explicitly documented conflict with 15 sample cases.
+2. **Idempotent writes with reconcile-before-retry**: `requestJson` uses `singleAttempt: true` when called from `executeWrite`, so every uncertain POST (network drop, timeout, 5xx) queries `GET /v1/shipments/{awb}` before retrying with the same semantic `Idempotency-Key`.
+3. **Deterministic multilingual engine + optional PII-masked LLM fallback**: ₹0.00 token cost by default; activates Gemini/OpenAI only when keys are set.
+4. **Honest metrics**: `rescued_pct: null` (`Unavailable`) when no POD feed exists.
+5. **Pluggable persistence**: `UpstashStore` REST for serverless durability; `LocalSqliteStore` (`node:sqlite`) locally.
 
-## Blockers / Open Checks
-- No LLM API key set in local env (optional; deterministic multilingual engine works without one).
-- Need to verify Vercel CLI login (`vercel whoami` still completing in background or needs login if not authed).
+## Known Issues / Blockers
+- **Deployment auth:** Vercel CLI `59.0.0` is logged out locally (`vercel login` or importing `https://github.com/26rao/DellOS` in the Vercel dashboard + setting `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `ENABLE_EVAL_HOOKS=true` is needed for a durable public deployment).
+- **Rate limit ceiling:** In-memory sliding window per isolate (`ponytail:` ceiling documented in `ARCHITECTURE.md`); multi-region scale would move the bucket to Redis.
+- **No real WhatsApp BSP / POD feed / outbound voice:** Web chat is clearly labeled as a simulation; Rescue % shows `Unavailable`.
+- **Minor Next.js build warning:** Multiple lockfiles detected (`C:\Users\Neha Rao\package-lock.json` vs repo lockfile); harmless locally, resolved on Vercel build root.
 
-## Commands to Run
-- Next phase will initialize `package.json`, `npm run dev`, `npm test`, `npm run eval`.
+## Commands to Resume
+```bash
+npm run typecheck
+npm test
+npm run eval
+npm run build
+vercel login
+vercel deploy --prod
+```
