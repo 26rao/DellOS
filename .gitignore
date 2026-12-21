@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Next.js
+.next/
+out/
+next-env.d.ts
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+
+# Local DB & runtime state
+data/*.db
+data/*.db-*
+data/*.sqlite*
+*.log
+npm-debug.log*
+
+# Pilot pack large raw dataset (re-downloadable)
+eval/data/ndr_events.jsonl
+eval/results/*.json
+eval/results/*.tmp
+
+# Misc
+.DS_Store
+Thumbs.db
+.vercel
+tsconfig.tsbuildinfo
