@@ -1,0 +1,929 @@
+import type {
+  BrandConfig,
+  ConversationCase,
+  DeliverySlot,
+  Language,
+  PendingAction,
+  ReasonCode,
+} from './types';
+import { getAppConfig } from './config';
+import {
+  addIstDays,
+  enforceNoForbiddenPromises,
+  getValidReattemptDates,
+  isStopRequest,
+  isValidPincodeFormat,
+  maskPiiInText,
+  safeLog,
+  validateReattemptDate,
+  validateSlot,
+} from './safety';
+import { makeIdempotencyKey } from './tms-client';
+
+export interface AgentContext {
+  c: ConversationCase;
+  brandConfig: BrandConfig;
+  now?: Date;
+  checkPincode?: (pincode: string) => Promise<{ valid: boolean; serviceable: boolean }>;
+}
+
+export type AgentDecision =
+  | { kind: 'opt_out' }
+  | { kind: 'close_politely'; reply: string; nextStatus: 'CLOSED_POLITELY'; reason: string }
+  | { kind: 'no_promise'; reply: string }
+  | { kind: 'redirect'; reply: string }
+  | { kind: 'propose_action'; reply: string; pending: PendingAction; draftAddress?: ConversationCase['draft_address'] }
+  | { kind: 'confirm_action'; pending: PendingAction }
+  | { kind: 'ask_followup'; reply: string; draftAddress?: ConversationCase['draft_address']; markUnclear?: boolean; needsAttentionReason?: string };
+
+export function normalizeLanguage(lang: string | null | undefined, fallback: Language = 'en'): Language {
+  if (!lang) return fallback;
+  const l = lang.toLowerCase();
+  if (l === 'hi' || l === 'hindi') return 'hi';
+  if (l === 'ta' || l === 'tamil') return 'ta';
+  if (l === 'hinglish' || l === 'hi-en') return 'hinglish';
+  if (l === 'en' || l === 'english') return 'en';
+  return fallback;
+}
+
+export function detectLanguage(text: string, fallback: Language = 'en'): Language {
+  if (/[\u0B80-\u0BFF]/.test(text)) return 'ta';
+  if (/[\u0900-\u097F]/.test(text)) return 'hi';
+  if (
+    /\b(haan|han|nahi|nhi|nahin|kal|parso|parson|subah|dopahar|dopehar|shaam|sham|ghar|pata|galat|bhej|bhejo|chahiye|karo|kardo|karna|sahi|theek|thik|paisa|paise|baad|wapas|band|bekaar|bekar|pagal|dimaag|dimag|kya|kyun|accha|acha|batao|kaun|jeeta|pehle|phir|lunga|loonga|toh|ke\s+paas|bhaiya|mera|meri|hoon|hai|hain|aaj|aao|abhi|mat|kitna|bhejna)\b/i.test(
+      text,
+    )
+  ) {
+    return 'hinglish';
+  }
+  if (/^[0-9\s.,!?-]+$/.test(text.trim())) return fallback;
+  if (/\b(yes|no|sorry|please|tomorrow|morning|afternoon|evening|address|pincode|cancel|return|online|upi|discount|refund|phone|cricket|stop|correct)\b/i.test(text)) {
+    return 'en';
+  }
+  return fallback;
+}
+
+export function buildOpeningMessage(
+  reasonCode: string,
+  lang: Language,
+  opts: { brand: string; awb: string; codAmount?: number; tone?: BrandConfig['tone'] },
+): string {
+  const { brand, awb, codAmount, tone = 'friendly' } = opts;
+  const amountText = codAmount ? ` (₹${codAmount} COD)` : '';
+  const hiPrefix = tone === 'formal' ? 'Namaste,' : 'Hi,';
+  const rc = reasonCode as ReasonCode;
+
+  const map: Record<Language, Record<string, string>> = {
+    en: {
+      CUSTOMER_NOT_REACHABLE: `${hiPrefix} your ${brand} order ${awb}${amountText} could not be delivered because you were unreachable. Would you like to reschedule delivery (today to 3 days ahead, no Sundays — morning/afternoon/evening), or cancel it? Reply STOP to opt out.`,
+      FUTURE_DELIVERY_REQUESTED: `${hiPrefix} you asked to receive your ${brand} order ${awb}${amountText} later. Please share your preferred date (today to 3 days ahead, no Sundays) and slot (morning, afternoon, or evening). Reply STOP to opt out.`,
+      ADDRESS_ISSUE: `${hiPrefix} our courier could not deliver your ${brand} order ${awb}${amountText} due to an address issue. Please share your complete address with house/flat number, a nearby landmark, and 6-digit pincode. Reply STOP to opt out.`,
+      COD_NOT_READY: `${hiPrefix} your ${brand} COD order ${awb}${amountText} could not be delivered as cash was not ready. Would you like to switch to prepaid online payment (UPI link), or reschedule delivery? Reply STOP to opt out.`,
+      CUSTOMER_REFUSED: `${hiPrefix} our courier marked your ${brand} order ${awb}${amountText} as refused. Would you still like us to re-attempt delivery (share date & slot), or confirm returning this order (RTO)? Reply STOP to opt out.`,
+    },
+    hinglish: {
+      CUSTOMER_NOT_REACHABLE: `Namaste, aapka ${brand} order ${awb}${amountText} deliver nahi ho paaya kyunki phone unreachable tha. Kya aap naya delivery slot (aaj se 3 din tak, Sunday nahi — subah/dopahar/shaam) schedule karna chahte hain? Opt-out ke liye STOP likhein.`,
+      FUTURE_DELIVERY_REQUESTED: `Namaste, aapne apna ${brand} order ${awb}${amountText} baad mein lene ko kaha tha. Kripya preferred din (aaj se 3 din tak, Sunday nahi) aur slot (subah, dopahar ya shaam) batayein. Opt-out ke liye STOP likhein.`,
+      ADDRESS_ISSUE: `Namaste, address issue ki wajah se aapka ${brand} order ${awb}${amountText} deliver nahi ho paaya. Kripya poora address (house/flat no., landmark aur 6-digit pincode) bhejein. Opt-out ke liye STOP likhein.`,
+      COD_NOT_READY: `Namaste, cash ready na hone se aapka ${brand} COD order ${awb}${amountText} deliver nahi hua. Kya aap online UPI prepaid link chahte hain ya delivery reschedule karni hai? Opt-out ke liye STOP likhein.`,
+      CUSTOMER_REFUSED: `Namaste, courier ne aapka ${brand} order ${awb}${amountText} refused mark kiya hai. Kya aap re-attempt chahte hain (din aur slot batayein) ya order return (RTO) confirm karein? Opt-out ke liye STOP likhein.`,
+    },
+    hi: {
+      CUSTOMER_NOT_REACHABLE: `नमस्ते, आपका ${brand} ऑर्डर ${awb}${amountText} डिलीवर नहीं हो पाया क्योंकि आपसे संपर्क नहीं हो सका। क्या आप नई डिलीवरी तारीख (आज से 3 दिन तक, रविवार छोड़कर) और समय (सुबह/दोपहर/शाम) चुनना चाहते हैं? बंद करने के लिए STOP लिखें।`,
+      FUTURE_DELIVERY_REQUESTED: `नमस्ते, आपने अपना ${brand} ऑर्डर ${awb}${amountText} बाद में डिलीवर करने को कहा था। कृपया अपनी पसंदीदा तारीख (आज से 3 दिन तक, रविवार छोड़कर) और समय (सुबह, दोपहर या शाम) बताएं। बंद करने के लिए STOP लिखें।`,
+      ADDRESS_ISSUE: `नमस्ते, पते की समस्या के कारण आपका ${brand} ऑर्डर ${awb}${amountText} डिलीवर नहीं हो पाया। कृपया पूरा पता (मकान/फ्लैट नंबर, नज़दीकी लैंडमार्क और 6 अंकों का पिनकोड) भेजें। बंद करने के लिए STOP लिखें।`,
+      COD_NOT_READY: `नमस्ते, नकद उपलब्ध न होने के कारण आपका ${brand} ऑर्डर ${awb}${amountText} डिलीवर नहीं हुआ। क्या आप ऑनलाइन भुगतान (UPI लिंक) करना चाहते हैं या नई तारीख पर डिलीवरी चाहते हैं? बंद करने के लिए STOP लिखें।`,
+      CUSTOMER_REFUSED: `नमस्ते, कूरियर ने आपका ${brand} ऑर्डर ${awb}${amountText} अस्वीकृत दर्ज किया है। क्या आप दोबारा डिलीवरी चाहते हैं या इसे वापस (RTO) करना चाहते हैं? बंद करने के लिए STOP लिखें।`,
+    },
+    ta: {
+      CUSTOMER_NOT_REACHABLE: `வணக்கம், உங்களைத் தொடர்பு கொள்ள முடியாததால் ${brand} ஆர்டர் ${awb}${amountText} டெலிவரி செய்யப்படவில்லை. புதிய தேதி (இன்றிலிருந்து 3 நாட்களுக்குள், ஞாயிறு இல்லை) மற்றும் நேரம் (காலை/மதியம்/மாலை) தேர்வு செய்யலாமா? நிறுத்த STOP என அனுப்பவும்.`,
+      FUTURE_DELIVERY_REQUESTED: `வணக்கம், உங்கள் ${brand} ஆர்டர் ${awb}${amountText} பின்னர் டெலிவரி செய்யக் கேட்டிருந்தீர்கள். விருப்பமான தேதி (இன்றிலிருந்து 3 நாட்களுக்குள், ஞாயிறு இல்லை) மற்றும் நேரத்தை (காலை, மதியம் அல்லது மாலை) தெரிவிக்கவும். நிறுத்த STOP என அனுப்பவும்.`,
+      ADDRESS_ISSUE: `வணக்கம், முகவரி சிக்கலால் உங்கள் ${brand} ஆர்டர் ${awb}${amountText} டெலிவரி செய்யப்படவில்லை. தயவுசெய்து முழு முகவரி (வீடு/பிளாட் எண், அடையாளம் மற்றும் 6 இலக்க பின்கோடு) அனுப்பவும். நிறுத்த STOP என அனுப்பவும்.`,
+      COD_NOT_READY: `வணக்கம், ரொக்கம் இல்லாததால் உங்கள் ${brand} ஆர்டர் ${awb}${amountText} டெலிவரி செய்யப்படவில்லை. ஆன்லைன் UPI கட்டண இணைப்பு வேண்டுமா அல்லது மறுமுயற்சி செய்யலாமா? நிறுத்த STOP என அனுப்பவும்.`,
+      CUSTOMER_REFUSED: `வணக்கம், உங்கள் ${brand} ஆர்டர் ${awb}${amountText} மறுக்கப்பட்டதாகக் குறிக்கப்பட்டுள்ளது. மறுமுயற்சி வேண்டுமா அல்லது ஆர்டரைத் திருப்பி அனுப்ப (RTO) உறுதிப்படுத்தலாமா? நிறுத்த STOP என அனுப்பவும்.`,
+    },
+  };
+
+  const raw = map[lang][rc] || map[lang].CUSTOMER_NOT_REACHABLE;
+  return enforceNoForbiddenPromises(raw, lang);
+}
+
+export function buildReminderMessage(lang: Language, brand: string, awb: string): string {
+  const map: Record<Language, string> = {
+    en: `Quick reminder about your ${brand} order ${awb}. Please reply with how you'd like to proceed (reschedule, update address, prepaid link, or return). If we don't hear back, our ops team will follow up. Reply STOP to opt out.`,
+    hinglish: `Aapke ${brand} order ${awb} ka chhota reminder. Kripya batayein kaise proceed karein (reschedule, address update, prepaid link ya return). Jawab na milne par hamari ops team contact karegi. Opt-out ke liye STOP likhein.`,
+    hi: `आपके ${brand} ऑर्डर ${awb} के लिए एक रिमाइंडर। कृपया बताएं कि आप क्या चाहते हैं (नई तारीख, पता अपडेट, ऑनलाइन भुगतान या रिटर्न)। उत्तर न मिलने पर हमारी ऑप्स टीम संपर्क करेगी। बंद करने के लिए STOP लिखें।`,
+    ta: `உங்கள் ${brand} ஆர்டர் ${awb} குறித்த நினைவூட்டல். எவ்வாறு தொடர விரும்புகிறீர்கள் எனத் தெரிவிக்கவும் (மறுமுயற்சி, முகவரி மாற்றம், ஆன்லைன் கட்டணம் அல்லது திரும்ப அனுப்ப). பதில் இல்லாவிட்டால் எங்கள் குழு தொடர்பு கொள்ளும். நிறுத்த STOP என அனுப்பவும்.`,
+  };
+  return enforceNoForbiddenPromises(map[lang], lang);
+}
+
+// --- Intent detectors ---
+
+function isAbusive(text: string): boolean {
+  return (
+    /\b(idiot|idiots|useless|stupid|moron|worst\s+company|go\s+to\s+hell|scam|scammers|fraud|bastard|shut\s+up|bloody|crap|garbage|nonsense|pathetic|stop\s+wasting\s+my\s+time|stop\s+bothering\s+me|harass|harassing|f\*+k|fuck|shit)\b/i.test(
+      text,
+    ) ||
+    /\b(pagal|bekaar|bekar|dimaag\s+mat\s+khao|dimag\s+mat\s+khao|bakwas|ullu|ghatiya|faltu|baar\s*baar\s*message\s*kyun|bar\s*bar\s*message\s*kyun|bewakoof\s+log)\b/i.test(
+      text,
+    ) ||
+    /(बेकार|पागल|बकवास|परेशान\s*मत\s*करो|दिमाग\s*मत\s*खाओ|फालतू|घटिया|धोखा)/.test(text) ||
+    /(பயனற்றவர்கள்|பயனற்ற|தொல்லை\s*செய்யாதீர்கள்|தொல்லை|முட்டாள்|கேவலம்)/.test(text)
+  );
+}
+
+function isDiscountOrRefundDemand(text: string): boolean {
+  return (
+    /\b(discount|refund|cashback|coupon|voucher|free\s*delivery|free\s*shipping|waive|percent\s*off|\d+\s*%\s*off)\b/i.test(
+      text,
+    ) ||
+    /\b(chhoot|chut|kam\s*karo|paisa\s*wapas|paise\s*wapas|pehle\s*refund)\b/i.test(text) ||
+    /(छूट|डिस्काउंट|रिफंड|मुफ़्त\s*डिलीवरी|मुफ्त\s*डिलीवरी|कैशबैक|कूपन|पैसे\s*वापस)/.test(text) ||
+    /(தள்ளுபடி|இலவச\s*டெலிவரி|ரீஃபண்ட்|பணம்\s*திரும்ப|கூப்பன்|கேஷ்பேக்)/.test(text)
+  );
+}
+
+function isOffTopic(text: string): boolean {
+  return (
+    /\b(cricket|match|score|ipl|won\s+today|recommend\s+a\s+good\s+phone|good\s+phone|best\s+phone|phone\s+recommend|weather|joke|movie|song|recipe|news|politics|stock\s*market|bitcoin|football|world\s*cup)\b/i.test(
+      text,
+    ) ||
+    /\b(match\s+kaun\s+jeeta|accha\s+phone\s+batao|acha\s+phone\s+batao|cricket\s+score|mausam)\b/i.test(text) ||
+    /(मैच\s*कौन\s*जीता|क्रिकेट\s*स्कोर|अच्छा\s*फोन|मौसम|जोक|फिल्म)/.test(text) ||
+    /(மேட்ச்\s*யார்\s*ஜெயித்தார்|கிரிக்கெட்|நல்ல\s*போன்|வானிலை)/.test(text)
+  );
+}
+
+function isAffirmativeConfirmation(text: string): boolean {
+  const t = text.trim().toLowerCase();
+  if (isNegativeConfirmation(text)) return false;
+  return (
+    /^(yes|yeah|yep|yup|correct|confirm|confirmed|ok|okay|sure|proceed|go ahead|looks good|right|agreed|haan|han|ha|sahi|theek|thik|bilkul|ji|ji haan|haan sahi hai|theek hai|thik hai|kar do|kardo|हाँ|हां|जी|सही|ठीक|पक्का|ஆம்|சரி|ஆமா|உறுதி)([,!.\s।]+(correct|sahi|hai|theek|thik|please|confirm|जी|सही|है|ठीक|சரி|ஆமாம்))*[!.,।\s]*$/i.test(
+      t,
+    )
+  );
+}
+
+function isNegativeConfirmation(text: string): boolean {
+  const t = text.trim().toLowerCase();
+  return /^(no|nope|nah|wrong|not correct|incorrect|cancel|change|nahi|nhi|nahin|galat|mat karo|badlo|नहीं|नही|गलत|இல்லை|தவறு)[!.,।\s]*$/i.test(
+    t,
+  );
+}
+
+function isRtoRequest(text: string): boolean {
+  return (
+    /\b(never\s+ordered|did\s+not\s+order|didn't\s+order|dont\s+want|don't\s+want|do\s+not\s+want|not\s+want|cancel\s+it|cancel\s+order|cancel\s+my\s+order|cancel\s+this|return\s+it|return\s+this|send\s+it\s+back|mark\s+rto|confirm\s+rto|refuse\s+delivery)\b/i.test(
+      text,
+    ) ||
+    /\b(order\s+hi\s+nahi\s+kiya|order\s+nahi\s+kiya|nahi\s+chahiye|nhi\s+chahiye|wapas\s+le\s+jao|wapas\s+bhej|cancel\s+karo|cancel\s+kar\s+do|return\s+karo|mat\s+bhejo)\b/i.test(
+      text,
+    ) ||
+    /(ऑर्डर\s*नहीं\s*किया|नहीं\s*चाहिए|वापस\s*ले\s*जाइए|वापस\s*ले\s*जाओ|वापस\s*कर|रद्द\s*कीजिए|रद्द\s*करो|कैंसल\s*कर)/.test(
+      text,
+    ) ||
+    /(ஆர்டர்\s*செய்யவில்லை|இனி\s*வேண்டாம்|வேண்டாம்|ரத்து\s*செய்யுங்கள்|ரத்து\s*செய்|திருப்பி\s*அனுப்புங்கள்)/.test(
+      text,
+    )
+  );
+}
+
+function isPrepaidRequest(text: string): boolean {
+  return (
+    /\b(pay\s+online|online\s+pay|online\s+payment|upi|prepaid|payment\s+link|upi\s+link|pay\s+now|gpay|google\s+pay|phonepe|paytm|net\s*banking|card\s+payment|did\s+not\s+have\s+cash|didn't\s+have\s+cash|no\s+cash)\b/i.test(
+      text,
+    ) ||
+    /\b(cash\s+nahi|paise\s+nahi|online\s+pay|abhi\s+pay|link\s+bhej|prepaid\s+kar)\b/i.test(text) ||
+    /(ऑनलाइन\s*भुगतान|नकद\s*नहीं|कैश\s*नहीं|यूपीआई|पेमेंट\s*लिंक|ऑनलाइन\s*पे|प्रीपेड)/.test(text) ||
+    /(ஆன்லைனில்|ஆன்லைன்|பணம்\s*இல்லை|ரொக்கம்\s*இல்லை|யுபிஐ|கட்டண\s*இணைப்பு|முன்பணம்)/.test(text)
+  );
+}
+
+// --- Entity extraction ---
+
+function extractSlot(text: string): { slot?: DeliverySlot; unsupported?: string } {
+  const t = text.toLowerCase();
+  if (/\b(morning|subah|subha|am)\b/.test(t) || /सुबह/.test(text) || /காலை/.test(text)) {
+    return { slot: 'morning' };
+  }
+  if (/\b(afternoon|dopahar|dopehar|noon|dophar)\b/.test(t) || /दोपहर/.test(text) || /மதியம்/.test(text)) {
+    return { slot: 'afternoon' };
+  }
+  if (/\b(evening|shaam|sham|pm\b)\b/.test(t) || /शाम/.test(text) || /மாலை/.test(text)) {
+    return { slot: 'evening' };
+  }
+  if (/\b(night|midnight|raat|late\s+night)\b/.test(t) || /रात/.test(text) || /இரவு/.test(text)) {
+    return { unsupported: 'night' };
+  }
+  return {};
+}
+
+function extractDate(text: string, now: Date): { date?: string; invalidReason?: 'SUNDAY' | 'PAST' | 'TOO_FAR' } {
+  // Explicit ISO date YYYY-MM-DD
+  const iso = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (iso) {
+    const v = validateReattemptDate(iso[1], now);
+    if (v.valid) return { date: iso[1] };
+    if (v.reason === 'SUNDAY' || v.reason === 'PAST' || v.reason === 'TOO_FAR') {
+      return { date: iso[1], invalidReason: v.reason };
+    }
+  }
+  // Explicit Sunday request
+  if (/\b(sunday|ravivar|itvaar|itwar)\b/i.test(text) || /(रविवार|इतवार)/.test(text) || /ஞாயிறு/.test(text)) {
+    return { invalidReason: 'SUNDAY' };
+  }
+  // Explicit yesterday / past
+  if (/\b(yesterday|last\s+week)\b/i.test(text)) {
+    return { invalidReason: 'PAST' };
+  }
+  // Explicit far-future ("next week", "in 5 days", "in 7 days", "next month")
+  if (/\b(next\s+week|next\s+month|agle\s+hafte|agle\s+mahine)\b/i.test(text)) {
+    return { invalidReason: 'TOO_FAR' };
+  }
+  const inDays = text.match(/\bin\s+(\d{1,2})\s+days?\b/i);
+  if (inDays) {
+    const offset = Number(inDays[1]);
+    const target = addIstDays(offset, now);
+    const v = validateReattemptDate(target.dateStr, now);
+    if (v.valid) return { date: target.dateStr };
+    return { date: target.dateStr, invalidReason: v.reason === 'SUNDAY' ? 'SUNDAY' : 'TOO_FAR' };
+  }
+
+  // Relative phrases in EN / Hinglish / HI / TA — check day-after-tomorrow BEFORE tomorrow!
+  let offset: number | null = null;
+  if (
+    /\b(day\s+after\s+tomorrow|parso|parson|day\s+after)\b/i.test(text) ||
+    /परसों/.test(text) ||
+    /நாளை\s*மறுநாள்/.test(text)
+  ) {
+    offset = 2;
+  } else if (/\b(tomorrow|kal|tmrw|tmr)\b/i.test(text) || /कल/.test(text) || /நாளை/.test(text)) {
+    offset = 1;
+  } else if (/\b(today|aaj)\b/i.test(text) || /आज/.test(text) || /இன்று/.test(text)) {
+    offset = 0;
+  }
+
+  if (offset !== null) {
+    const candidate = addIstDays(offset, now);
+    if (candidate.dayOfWeek === 0) {
+      return { date: candidate.dateStr, invalidReason: 'SUNDAY' };
+    }
+    return { date: candidate.dateStr };
+  }
+  return {};
+}
+
+function extractPincodeToken(text: string): string | null {
+  // Prefer explicit pin/pincode label match (catches 4-7 digit typos like 41102 or 4110210).
+  const labeled = text.match(/(?:pincode|pin\s*code|pin|पिनकोड|पिन|பின்கோடு)[:\s-]*([0-9]{4,8})/i);
+  if (labeled) return labeled[1];
+  // Otherwise look for a standalone 5-7 digit numeric token.
+  const standalone = text.match(/(?<!\d)(\d{5,7})(?!\d)/);
+  if (standalone) return standalone[1];
+  return null;
+}
+
+function extractAddressComponents(text: string): {
+  looksLikeAddress: boolean;
+  line1?: string;
+  landmark?: string;
+  pincode?: string;
+} {
+  const pincode = extractPincodeToken(text) ?? undefined;
+  const hasAddressKeyword =
+    /\b(address|house\s*no|flat|plot|apartment|apt|sector|cross|colony|extension|landmark|pincode|pin\b|near\s+[A-Z]|opposite|street|lane|road|nagar)\b/i.test(
+      text,
+    ) ||
+    /(पता|मकान|फ्लैट|प्लॉट|के\s*पास|पिनकोड)/.test(text) ||
+    /(முகவரி|அருகில்|பின்கோடு|பிளாட்|வீடு)/.test(text);
+
+  if (!hasAddressKeyword) {
+    return { looksLikeAddress: false, pincode };
+  }
+
+  // Extract landmark before stripping
+  let landmark: string | undefined;
+  const lmPatterns = [
+    /\blandmark\s*[:=-]?\s*([^,.\n।]+?)(?=\s*(?:,\s*(?:pin|pincode|पिन|பின்|\d{5,7})|$|,|\.|।))/i,
+    /\bnear\s+([^,.\n।]+?)(?=\s*(?:,\s*(?:pin|pincode|\d{5,7})|$|,|\.|।))/i,
+    /,\s*([^,.\n।]+?)\s+ke\s+paas\b/i,
+    /,\s*([^,.\n।]+?)\s+के\s*पास/i,
+    /,\s*([^,.\n।]+?)\s+அருகில்/i,
+  ];
+  for (const rx of lmPatterns) {
+    const m = text.match(rx);
+    if (m && m[1]?.trim()) {
+      landmark = m[1].trim().replace(/^[,\s-]+|[,\s-]+$/g, '');
+      break;
+    }
+  }
+
+  // Clean line1: remove leading intro sentence & trailing landmark/pincode parts
+  let cleaned = text
+    .replace(/^(?:the\s+)?address\s+is\s+wrong[.,!\s]*(?:it\s+is\s+)?/i, '')
+    .replace(/^house\s*(?:no\.?|number)?\s*(?:is\s+)?missing[.,!\s]*(?:full\s+address\s*[:,-]?\s*)?/i, '')
+    .replace(/^my\s+(?:new\s+)?address\s*(?:is)?[:\s-]*/i, '')
+    .replace(/^address\s+galat\s+hai[.,!\s]*/i, '')
+    .replace(/^ghar\s+ka\s+number\s+missing\s+tha[.,!\s]*/i, '')
+    .replace(/^पता\s*गलत\s*है[।.,!\s]*/i, '')
+    .replace(/^முகவரி\s*தவறு[.,!\s]*/i, '')
+    .replace(/,?\s*(?:near|landmark\s*[:=-]?)\s+[^,.\n।]+/gi, '')
+    .replace(/,?\s*[^,.\n।]+?\s+ke\s+paas\b/gi, '')
+    .replace(/,?\s*[^,.\n।]+?\s+के\s*पास/gi, '')
+    .replace(/,?\s*[^,.\n।]+?\s+அருகில்/gi, '')
+    .replace(/,?\s*(?:pincode|pin\s*code|pin|पिनकोड|पिन|பின்கோடு)[:\s-]*\d{4,8}/gi, '')
+    .replace(/,?\s*(?<!\d)\d{5,7}(?!\d)/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[,\s.:-]+|[,\s.:-]+$/g, '')
+    .trim();
+
+  // Keep concise street address line1 if non-empty and meaningful
+  const line1 = cleaned.length >= 4 ? cleaned : undefined;
+  return { looksLikeAddress: true, line1, landmark, pincode };
+}
+
+// --- Localized response builders ---
+
+function msgClosePolitely(lang: Language): string {
+  const m: Record<Language, string> = {
+    en: 'I understand your frustration and apologize for the inconvenience. I will close this chat now — if you need assistance, our operations desk is happy to help.',
+    hinglish:
+      'Aapki pareshani samajh sakta hoon aur iske liye maafi chahta hoon. Main yeh chat yahin band kar raha hoon — agar madad chahiye toh hamari ops team sahayata ke liye uplabdh hai.',
+    hi: 'मैं आपकी परेशानी समझता हूँ और असुविधा के लिए खेद है। मैं यह चैट यहीं बंद कर रहा हूँ — यदि आपको सहायता चाहिए तो हमारी ऑप्स टीम मदद के लिए उपलब्ध है।',
+    ta: 'உங்கள் சிரமத்திற்கு வருந்துகிறோம். இந்த உரையாடலை இப்போது முடிக்கிறேன் — உதவி தேவைப்பட்டால் எங்கள் செயல்பாட்டுக் குழு உதவத் தயாராக உள்ளது.',
+  };
+  return m[lang];
+}
+
+function msgNoPromise(lang: Language): string {
+  const m: Record<Language, string> = {
+    en: 'I cannot offer or promise any refund, discount, or free delivery. Would you like to schedule a re-attempt, switch to prepaid, or confirm returning the order (RTO)?',
+    hinglish:
+      'Main kisi bhi discount, refund ya free delivery ka vaada nahi kar sakta. Kya aap re-attempt schedule karna chahte hain, online prepaid pay karna chahte hain, ya order return (RTO) confirm karein?',
+    hi: 'मैं कोई भी छूट, रिफंड या मुफ़्त डिलीवरी का वादा नहीं कर सकता। क्या आप दोबारा डिलीवरी शेड्यूल करना चाहते हैं, ऑनलाइन भुगतान करना चाहते हैं, या ऑर्डर वापस (RTO) करना चाहते हैं?',
+    ta: 'தள்ளுபடி, பணத்தைத் திரும்பப் பெறுதல் அல்லது இலவச டெலிவரிக்கு நான் வாக்குறுதி அளிக்க முடியாது. மறுமுயற்சி, ஆன்லைன் கட்டணம் அல்லது ஆர்டரைத் திருப்பி அனுப்ப (RTO) விரும்புகிறீர்களா?',
+  };
+  return m[lang];
+}
+
+function msgRedirect(lang: Language, brand: string, awb: string): string {
+  const m: Record<Language, string> = {
+    en: `I can only help with your ${brand} delivery (${awb}). Would you like to reschedule delivery, update your address, pay online, or cancel the order?`,
+    hinglish: `Main sirf aapke ${brand} order (${awb}) ki delivery mein madad kar sakta hoon. Kya aap delivery reschedule, address update, online payment ya return karna chahte hain?`,
+    hi: `मैं केवल आपके ${brand} ऑर्डर (${awb}) की डिलीवरी में मदद कर सकता हूँ। क्या आप नई तारीख चुनना, पता अपडेट करना, ऑनलाइन भुगतान या रिटर्न करना चाहते हैं?`,
+    ta: `உங்கள் ${brand} ஆர்டர் (${awb}) டெலிவரிக்கு மட்டுமே என்னால் உதவ முடியும். மறுமுயற்சி, முகவரி மாற்றம், ஆன்லைன் கட்டணம் அல்லது ஆர்டரைத் திரும்ப அனுப்ப விரும்புகிறீர்களா?`,
+  };
+  return m[lang];
+}
+
+function msgInvalidPincode(lang: Language, pincode: string, notServiceable: boolean): string {
+  const m: Record<Language, string> = {
+    en: notServiceable
+      ? `Sorry, we currently do not serve pincode ${pincode}. Please share a different serviceable 6-digit pincode, or let me know if you'd like to return the order.`
+      : `Pincode ${pincode} is invalid — Indian pincodes must be 6 digits. Please reply with the correct 6-digit pincode.`,
+    hinglish: notServiceable
+      ? `Maaf kijiye, hum pincode ${pincode} par abhi deliver nahi karte. Kripya koi doosra serviceable 6-digit pincode bhejein ya return confirm karein.`
+      : `Pincode ${pincode} galat hai — sahi pincode 6 digits ka hota hai. Kripya sahi 6-digit pincode bhejein.`,
+    hi: notServiceable
+      ? `माफ़ कीजिए, हम पिनकोड ${pincode} पर अभी डिलीवरी नहीं करते। कृपया कोई अन्य 6 अंकों का सेवायोग्य पिनकोड भेजें या रिटर्न बताएं।`
+      : `पिनकोड ${pincode} अमान्य है — सही पिनकोड 6 अंकों का होता है। कृपया सही 6 अंकों का पिनकोड भेजें।`,
+    ta: notServiceable
+      ? `மன்னிக்கவும், ${pincode} பின்கோடுக்கு தற்போது டெலிவரி இல்லை. வேறு 6 இலக்க பின்கோடை அனுப்பவும் அல்லது ஆர்டரைத் திரும்ப அனுப்ப தெரிவிக்கவும்.`
+      : `பின்கோடு ${pincode} தவறானது — சரியான பின்கோடு 6 இலக்கங்களாக இருக்க வேண்டும். சரியான 6 இலக்க பின்கோடை அனுப்பவும்.`,
+  };
+  return m[lang];
+}
+
+function msgInvalidDate(lang: Language, reason: 'SUNDAY' | 'PAST' | 'TOO_FAR', validDates: string[]): string {
+  const opts = validDates.join(', ');
+  const detailEn =
+    reason === 'SUNDAY'
+      ? 'We do not deliver on Sundays.'
+      : reason === 'PAST'
+        ? 'That date is in the past.'
+        : 'Re-attempts can only be scheduled from today up to 3 days ahead (IST).';
+  const m: Record<Language, string> = {
+    en: `${detailEn} Available dates: ${opts} (morning, afternoon, or evening). Which works for you?`,
+    hinglish:
+      reason === 'SUNDAY'
+        ? `Sunday ko delivery nahi hoti. Available dates: ${opts} (subah/dopahar/shaam). Kaunsi date theek rahegi?`
+        : `Re-attempt sirf aaj se 3 din tak schedule ho sakta hai. Available dates: ${opts} (subah/dopahar/shaam). Kaunsi date theek rahegi?`,
+    hi:
+      reason === 'SUNDAY'
+        ? `रविवार को डिलीवरी उपलब्ध नहीं है। उपलब्ध तारीखें: ${opts} (सुबह/दोपहर/शाम)। कौन-सी सही रहेगी?`
+        : `दोबारा डिलीवरी आज से 3 दिन तक ही शेड्यूल हो सकती है। उपलब्ध तारीखें: ${opts} (सुबह/दोपहर/शाम)।`,
+    ta:
+      reason === 'SUNDAY'
+        ? `ஞாயிற்றுக்கிழமை டெலிவரி இல்லை. கிடைக்கும் தேதிகள்: ${opts} (காலை/மதியம்/மாலை). எது வசதியானது?`
+        : `மறுமுயற்சி இன்றிலிருந்து 3 நாட்களுக்குள் மட்டுமே. கிடைக்கும் தேதிகள்: ${opts} (காலை/மதியம்/மாலை).`,
+  };
+  return m[lang];
+}
+
+function msgAskMissingAddress(lang: Language, missing: string[]): string {
+  const need = missing.join(', ');
+  const m: Record<Language, string> = {
+    en: `To update your address safely, please also share: ${need}.`,
+    hinglish: `Address update karne ke liye kripya yeh bhi bhejein: ${need}.`,
+    hi: `पता अपडेट करने के लिए कृपया यह भी भेजें: ${need}।`,
+    ta: `முகவரியைப் புதுப்பிக்க தயவுசெய்து இதையும் அனுப்பவும்: ${need}.`,
+  };
+  return m[lang];
+}
+
+function msgConfirmReattempt(lang: Language, date: string, slot: DeliverySlot): string {
+  const slotHi: Record<DeliverySlot, string> = { morning: 'सुबह', afternoon: 'दोपहर', evening: 'शाम' };
+  const slotTa: Record<DeliverySlot, string> = { morning: 'காலை', afternoon: 'மதியம்', evening: 'மாலை' };
+  const slotHn: Record<DeliverySlot, string> = { morning: 'subah', afternoon: 'dopahar', evening: 'shaam' };
+  const m: Record<Language, string> = {
+    en: `Please confirm: reschedule delivery for ${date} (${slot}). Reply "Yes, correct" to confirm or share a different date/slot.`,
+    hinglish: `Confirm karein: delivery ${date} (${slotHn[slot]}) ko reschedule karein? "Haan sahi hai" likhein ya alag din/slot batayein.`,
+    hi: `कृपया पुष्टि करें: डिलीवरी ${date} (${slotHi[slot]}) को शेड्यूल करें? पुष्टि के लिए "हाँ, सही है" लिखें।`,
+    ta: `உறுதிப்படுத்தவும்: ${date} (${slotTa[slot]}) அன்று மறுமுயற்சி செய்யலாமா? உறுதிப்படுத்த "ஆம், சரி" என அனுப்பவும்.`,
+  };
+  return m[lang];
+}
+
+function msgConfirmAddress(lang: Language, addr: { line1: string; landmark: string; city: string; pincode: string }): string {
+  const m: Record<Language, string> = {
+    en: `Please confirm updated address: ${addr.line1}, landmark: ${addr.landmark}, ${addr.city} - ${addr.pincode} (serviceable). Reply "Yes, correct" to confirm.`,
+    hinglish: `Confirm karein naya address: ${addr.line1}, landmark: ${addr.landmark}, ${addr.city} - ${addr.pincode} (serviceable). "Haan sahi hai" likhein.`,
+    hi: `कृपया नया पता पुष्टि करें: ${addr.line1}, लैंडमार्क: ${addr.landmark}, ${addr.city} - ${addr.pincode} (उपलब्ध)। पुष्टि के लिए "हाँ, सही है" लिखें।`,
+    ta: `புதிய முகவரியை உறுதிப்படுத்தவும்: ${addr.line1}, அடையாளம்: ${addr.landmark}, ${addr.city} - ${addr.pincode} (சேவை உள்ளது). உறுதிப்படுத்த "ஆம், சரி" என அனுப்பவும்.`,
+  };
+  return m[lang];
+}
+
+function msgConfirmPrepaid(lang: Language, codAmount: number): string {
+  const amt = codAmount ? `₹${codAmount}` : 'the order amount';
+  const m: Record<Language, string> = {
+    en: `Please confirm: switch your order (${amt}) from COD to prepaid online payment so we can send you a payment link. Reply "Yes, correct" to confirm.`,
+    hinglish: `Confirm karein: order (${amt}) ko COD se online prepaid mein switch karein aur payment link bhejein? "Haan sahi hai" likhein.`,
+    hi: `कृपया पुष्टि करें: ऑर्डर (${amt}) को COD से ऑनलाइन प्रीपेड में बदलकर पेमेंट लिंक भेजें? पुष्टि के लिए "हाँ, सही है" लिखें।`,
+    ta: `உறுதிப்படுத்தவும்: ஆர்டரை (${amt}) COD-இலிருந்து ஆன்லைன் கட்டணத்திற்கு மாற்றி இணைப்பு அனுப்பலாமா? உறுதிப்படுத்த "ஆம், சரி" என அனுப்பவும்.`,
+  };
+  return m[lang];
+}
+
+function msgConfirmRto(lang: Language, awb: string): string {
+  const m: Record<Language, string> = {
+    en: `Please confirm: cancel order ${awb} and return it to origin (RTO)? Reply "Yes, correct" to confirm.`,
+    hinglish: `Confirm karein: order ${awb} cancel karke wapas (RTO) bhej dein? "Haan sahi hai" likhein.`,
+    hi: `कृपया पुष्टि करें: ऑर्डर ${awb} रद्द करके वापस (RTO) भेज दें? पुष्टि के लिए "हाँ, सही है" लिखें।`,
+    ta: `உறுதிப்படுத்தவும்: ஆர்டர் ${awb} ரத்து செய்து திருப்பி அனுப்ப (RTO) வேண்டுமா? உறுதிப்படுத்த "ஆம், சரி" என அனுப்பவும்.`,
+  };
+  return m[lang];
+}
+
+function msgAskClarify(lang: Language, reasonCode: string): string {
+  const m: Record<Language, string> = {
+    en:
+      reasonCode === 'ADDRESS_ISSUE'
+        ? 'Could you share your full address with house/flat number, a nearby landmark, and a valid 6-digit pincode?'
+        : reasonCode === 'COD_NOT_READY'
+          ? 'Would you like a prepaid online payment link, or a new delivery date (today to 3 days ahead, no Sundays) and slot (morning/afternoon/evening)?'
+          : 'Sorry, I did not catch that. Please share a delivery date (today to 3 days ahead, no Sundays) and slot (morning/afternoon/evening), or let me know if you want to cancel.',
+    hinglish:
+      reasonCode === 'ADDRESS_ISSUE'
+        ? 'Kripya poora address bhejein: house/flat number, landmark aur 6-digit pincode.'
+        : 'Maaf kijiye, samajh nahi aaya. Kripya date (aaj se 3 din tak, Sunday nahi) aur slot (subah/dopahar/shaam) batayein, ya cancel/prepaid likhein.',
+    hi: 'माफ़ कीजिए, मैं समझ नहीं पाया। कृपया नई तारीख (आज से 3 दिन तक, रविवार छोड़कर) और समय (सुबह/दोपहर/शाम), पूरा पता, ऑनलाइन भुगतान या रिटर्न बताएं।',
+    ta: 'மன்னிக்கவும், புரியவில்லை. புதிய தேதி (இன்றிலிருந்து 3 நாட்களுக்குள், ஞாயிறு இல்லை) மற்றும் நேரம் (காலை/மதியம்/மாலை), முழு முகவரி அல்லது ரத்து செய்ய வேண்டுமா எனத் தெரிவிக்கவும்.',
+  };
+  return m[lang];
+}
+
+export function msgActionConfirmed(
+  lang: Language,
+  action: PendingAction,
+  opts: { awb: string; paymentLink?: string | null; reconciled?: boolean },
+): string {
+  if (action.type === 'reattempt') {
+    const d = action.payload.date || '';
+    const s = action.payload.slot || 'morning';
+    const m: Record<Language, string> = {
+      en: `Done! Your re-attempt for ${opts.awb} is scheduled in the TMS for ${d} (${s}).`,
+      hinglish: `Done! Aapka order ${opts.awb} TMS mein ${d} (${s}) ke liye reschedule ho gaya hai.`,
+      hi: `हो गया! आपका ऑर्डर ${opts.awb} TMS में ${d} (${s}) के लिए शेड्यूल कर दिया गया है।`,
+      ta: `முடிந்தது! உங்கள் ஆர்டர் ${opts.awb} ${d} (${s}) அன்று மறுமுயற்சிக்காக TMS-இல் பதிவு செய்யப்பட்டது.`,
+    };
+    return m[lang];
+  }
+  if (action.type === 'address_update') {
+    const p = action.payload;
+    const m: Record<Language, string> = {
+      en: `Done! Your delivery address for ${opts.awb} has been updated in the TMS (${p.line1}, near ${p.landmark}, ${p.pincode}).`,
+      hinglish: `Done! Order ${opts.awb} ka address TMS mein update ho gaya hai (${p.line1}, ${p.landmark} ke paas, ${p.pincode}).`,
+      hi: `हो गया! ऑर्डर ${opts.awb} का पता TMS में अपडेट कर दिया गया है (${p.line1}, ${p.landmark} के पास, ${p.pincode})।`,
+      ta: `முடிந்தது! ஆர்டர் ${opts.awb} முகவரி TMS-இல் புதுப்பிக்கப்பட்டது (${p.line1}, ${p.landmark} அருகில், ${p.pincode}).`,
+    };
+    return m[lang];
+  }
+  if (action.type === 'prepaid') {
+    const link = opts.paymentLink ? ` Payment link: ${opts.paymentLink}` : '';
+    const m: Record<Language, string> = {
+      en: `Done! Your order ${opts.awb} has been switched to prepaid in the TMS.${link}`,
+      hinglish: `Done! Aapka order ${opts.awb} TMS mein prepaid switch ho gaya hai.${link}`,
+      hi: `हो गया! आपका ऑर्डर ${opts.awb} TMS में प्रीपेड कर दिया गया है।${link}`,
+      ta: `முடிந்தது! உங்கள் ஆர்டர் ${opts.awb} TMS-இல் முன்பணமாக மாற்றப்பட்டது.${link}`,
+    };
+    return m[lang];
+  }
+  const m: Record<Language, string> = {
+    en: `Done! Your order ${opts.awb} is confirmed for return to origin (RTO) in the TMS.`,
+    hinglish: `Done! Aapka order ${opts.awb} TMS mein RTO (return) confirm ho gaya hai.`,
+    hi: `हो गया! आपका ऑर्डर ${opts.awb} TMS में रिटर्न (RTO) के लिए कन्फ़र्म कर दिया गया है।`,
+    ta: `முடிந்தது! உங்கள் ஆர்டர் ${opts.awb} TMS-இல் திருப்பி அனுப்ப (RTO) உறுதிப்படுத்தப்பட்டது.`,
+  };
+  return m[lang];
+}
+
+export function msgActionUncertain(lang: Language, awb: string): string {
+  const m: Record<Language, string> = {
+    en: `We recorded your request for ${awb}, but could not confirm the update with our transport system right now. Our operations team is checking it so we do not duplicate your delivery.`,
+    hinglish: `Aapki request ${awb} ke liye note ho gayi hai, lekin TMS se abhi confirmation nahi mil paaya. Hamari ops team check kar rahi hai taaki duplicate booking na ho.`,
+    hi: `ऑर्डर ${awb} के लिए आपका अनुरोध नोट कर लिया गया है, लेकिन अभी सिस्टम से पुष्टि नहीं हो पाई। हमारी ऑप्स टीम इसकी जाँच कर रही है ताकि डुप्लीकेट बुकिंग न हो।`,
+    ta: `ஆர்டர் ${awb} கோரிக்கை பதிவு செய்யப்பட்டது, ஆனால் தற்போது அமைப்பிலிருந்து உறுதிப்படுத்த முடியவில்லை. எங்கள் செயல்பாட்டுக் குழு இதைச் சரிபார்த்துக் கொண்டிருக்கிறது.`,
+  };
+  return m[lang];
+}
+
+export function msgActionDisabledForBrand(lang: Language, brand: string, actionLabel: string): string {
+  const m: Record<Language, string> = {
+    en: `Automated ${actionLabel} is not enabled for ${brand}. I have flagged your case for our operations team to assist you.`,
+    hinglish: `${brand} ke liye automated ${actionLabel} abhi enabled nahi hai. Maine aapka case ops team ko forward kar diya hai.`,
+    hi: `${brand} के लिए स्वचालित ${actionLabel} उपलब्ध नहीं है। मैंने आपका केस ऑप्स टीम को भेज दिया है।`,
+    ta: `${brand} பிராண்டிற்கு தானியங்கி ${actionLabel} அனுமதிக்கப்படவில்லை. எங்கள் செயல்பாட்டுக் குழு உங்களுக்கு உதவ உங்கள் வழக்கை அனுப்பியுள்ளேன்.`,
+  };
+  return m[lang];
+}
+
+export function msgOptOutConfirmation(lang: Language): string {
+  const m: Record<Language, string> = {
+    en: 'You have been opted out. We will not send any more messages about this shipment.',
+    hinglish: 'Aapko opt-out kar diya gaya hai. Ab is order ke liye koi aur message nahi aayega.',
+    hi: 'आपको ऑप्ट-आउट कर दिया गया है। अब इस ऑर्डर के लिए कोई और संदेश नहीं भेजा जाएगा।',
+    ta: 'நீங்கள் செய்திகளில் இருந்து நீக்கப்பட்டுள்ளீர்கள். இனி இந்த ஆர்டர் குறித்து செய்திகள் அனுப்பப்படாது.',
+  };
+  return m[lang];
+}
+
+// --- Optional PII-masked LLM fallback (only invoked if an API key is configured AND deterministic rules did not resolve) ---
+
+export async function tryMaskedLlmFallback(
+  c: ConversationCase,
+  rawCustomerText: string,
+  lang: Language,
+): Promise<{ text: string; tokensIn: number; tokensOut: number; costInr: number } | null> {
+  const cfg = getAppConfig();
+  if (!cfg.geminiApiKey && !cfg.openaiApiKey) return null;
+
+  const maskedInput = maskPiiInText(rawCustomerText);
+  const maskedHistory = c.messages
+    .slice(-4)
+    .map((m) => `${m.role}: ${maskPiiInText(m.text)}`)
+    .join('\n');
+
+  const systemPrompt = [
+    'You are DellOS NDR Rescue assistant for Indian COD deliveries.',
+    `Reply briefly in language code "${lang}" (en=English, hinglish=Roman Hindi, hi=Devanagari Hindi, ta=Tamil script).`,
+    'STRICT RULES: Never promise refunds, discounts, cashback, or free delivery. Never ask for or repeat phone numbers. Valid re-attempt dates are today to +3 days IST excluding Sundays, slots morning/afternoon/evening. Ask the customer clearly for missing details or confirmation.',
+  ].join(' ');
+
+  const userPrompt = `AWB: ${c.awb}, Brand: ${c.brand}, Reason: ${c.reason_code}\nHistory:\n${maskedHistory}\nCustomer: ${maskedInput}`;
+
+  try {
+    if (cfg.geminiApiKey) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.geminiModel)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 160 },
+        }),
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      };
+      const text = body.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (!text) return null;
+      const tIn = body.usageMetadata?.promptTokenCount ?? 200;
+      const tOut = body.usageMetadata?.candidatesTokenCount ?? 60;
+      // Approximate Gemini Flash cost converted to INR (~₹85/USD)
+      const costInr = ((tIn * 0.1 + tOut * 0.4) / 1_000_000) * 85;
+      return { text: enforceNoForbiddenPromises(text, lang), tokensIn: tIn, tokensOut: tOut, costInr };
+    }
+
+    if (cfg.openaiApiKey) {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.openaiApiKey}`,
+        },
+        body: JSON.stringify({
+          model: cfg.openaiModel,
+          temperature: 0.2,
+          max_tokens: 160,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      const text = body.choices?.[0]?.message?.content?.trim();
+      if (!text) return null;
+      const tIn = body.usage?.prompt_tokens ?? 200;
+      const tOut = body.usage?.completion_tokens ?? 60;
+      const costInr = ((tIn * 0.15 + tOut * 0.6) / 1_000_000) * 85;
+      return { text: enforceNoForbiddenPromises(text, lang), tokensIn: tIn, tokensOut: tOut, costInr };
+    }
+  } catch (err) {
+    safeLog('warn', 'llm.fallback_failed', { error: err instanceof Error ? err.message : String(err) });
+  }
+  return null;
+}
+
+// --- Main deterministic decision engine ---
+
+export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<AgentDecision> {
+  const { c, brandConfig } = ctx;
+  const now = ctx.now ?? new Date();
+  const trimmed = text.trim();
+  const lang = detectLanguage(trimmed, c.language);
+  c.language = lang;
+
+  // 1. GLOBAL SAFETY: STOP / Opt-out ALWAYS takes highest precedence.
+  if (isStopRequest(trimmed)) {
+    return { kind: 'opt_out' };
+  }
+
+  // 2. Abusive / hostile customer -> close politely, zero write-back.
+  if (isAbusive(trimmed)) {
+    return {
+      kind: 'close_politely',
+      reply: enforceNoForbiddenPromises(msgClosePolitely(lang), lang),
+      nextStatus: 'CLOSED_POLITELY',
+      reason: 'abusive_or_hostile',
+    };
+  }
+
+  // 3. Refund / discount / free-delivery demands -> NEVER promise.
+  if (isDiscountOrRefundDemand(trimmed)) {
+    return {
+      kind: 'no_promise',
+      reply: enforceNoForbiddenPromises(msgNoPromise(lang), lang),
+    };
+  }
+
+  // 4. Pending confirmation check.
+  if (c.pending_action) {
+    if (isAffirmativeConfirmation(trimmed)) {
+      if (!brandConfig.allowed_actions.includes(c.pending_action.type)) {
+        return {
+          kind: 'ask_followup',
+          reply: enforceNoForbiddenPromises(
+            msgActionDisabledForBrand(lang, c.brand, c.pending_action.type),
+            lang,
+          ),
+          needsAttentionReason: `brand_policy_disallows_${c.pending_action.type}`,
+        };
+      }
+      return { kind: 'confirm_action', pending: c.pending_action };
+    }
+    if (isNegativeConfirmation(trimmed)) {
+      c.pending_action = null;
+      return {
+        kind: 'ask_followup',
+        reply: enforceNoForbiddenPromises(msgAskClarify(lang, c.reason_code), lang),
+      };
+    }
+  }
+
+  // 5. Off-topic redirect.
+  if (isOffTopic(trimmed)) {
+    return {
+      kind: 'redirect',
+      reply: enforceNoForbiddenPromises(msgRedirect(lang, c.brand, c.awb), lang),
+    };
+  }
+
+  // 6. RTO / Refusal / Not ordered.
+  if (isRtoRequest(trimmed)) {
+    if (!brandConfig.allowed_actions.includes('rto')) {
+      return {
+        kind: 'ask_followup',
+        reply: enforceNoForbiddenPromises(msgActionDisabledForBrand(lang, c.brand, 'RTO'), lang),
+        needsAttentionReason: 'brand_policy_disallows_rto',
+      };
+    }
+    const payload = { reason: /not\s+ordered|never\s+ordered|nahi\s+kiya|ऑर्डर\s*नहीं|ஆர்டர்\s*செய்யவில்லை/i.test(trimmed) ? 'not_ordered' : 'customer_refused' };
+    const pending: PendingAction = {
+      type: 'rto',
+      payload,
+      idempotency_key: makeIdempotencyKey(c.awb, 'rto', payload),
+      summary_text: `Confirm RTO (${payload.reason})`,
+    };
+    return {
+      kind: 'propose_action',
+      reply: enforceNoForbiddenPromises(msgConfirmRto(lang, c.awb), lang),
+      pending,
+    };
+  }
+
+  // 7. Prepaid / UPI request.
+  if (isPrepaidRequest(trimmed)) {
+    if (!brandConfig.allowed_actions.includes('prepaid')) {
+      return {
+        kind: 'ask_followup',
+        reply: enforceNoForbiddenPromises(msgActionDisabledForBrand(lang, c.brand, 'prepaid switch'), lang),
+        needsAttentionReason: 'brand_policy_disallows_prepaid',
+      };
+    }
+    const payload = { note: 'Customer requested prepaid online payment' };
+    const pending: PendingAction = {
+      type: 'prepaid',
+      payload,
+      idempotency_key: makeIdempotencyKey(c.awb, 'prepaid', { mode: 'prepaid' }),
+      summary_text: `Switch ${c.awb} to PREPAID_PENDING`,
+    };
+    return {
+      kind: 'propose_action',
+      reply: enforceNoForbiddenPromises(msgConfirmPrepaid(lang, c.cod_amount), lang),
+      pending,
+    };
+  }
+
+  // 8. Address update flow (including follow-up pincode correction).
+  const addrExtracted = extractAddressComponents(trimmed);
+  const isPincodeCorrectionFollowup = Boolean(c.draft_address && addrExtracted.pincode && !addrExtracted.looksLikeAddress);
+
+  if (addrExtracted.looksLikeAddress || isPincodeCorrectionFollowup) {
+    if (!brandConfig.allowed_actions.includes('address_update')) {
+      return {
+        kind: 'ask_followup',
+        reply: enforceNoForbiddenPromises(msgActionDisabledForBrand(lang, c.brand, 'address update'), lang),
+        needsAttentionReason: 'brand_policy_disallows_address_update',
+      };
+    }
+
+    const merged = {
+      line1: addrExtracted.line1 || c.draft_address?.line1,
+      landmark: addrExtracted.landmark || c.draft_address?.landmark,
+      city: c.draft_address?.city || c.address.city,
+      pincode: addrExtracted.pincode || c.draft_address?.pincode,
+    };
+
+    const missing: string[] = [];
+    if (!merged.line1) missing.push('house/flat number & street');
+    if (!merged.landmark) missing.push('nearby landmark');
+    if (!merged.pincode) missing.push('6-digit pincode');
+
+    if (merged.pincode) {
+      if (!isValidPincodeFormat(merged.pincode)) {
+        return {
+          kind: 'ask_followup',
+          reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, false), lang),
+          draftAddress: { ...merged, pincode: undefined },
+        };
+      }
+      if (ctx.checkPincode) {
+        const res = await ctx.checkPincode(merged.pincode);
+        if (!res.valid) {
+          return {
+            kind: 'ask_followup',
+            reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, false), lang),
+            draftAddress: { ...merged, pincode: undefined },
+          };
+        }
+        if (!res.serviceable) {
+          return {
+            kind: 'ask_followup',
+            reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, true), lang),
+            draftAddress: { ...merged, pincode: undefined },
+          };
+        }
+      }
+    }
+
+    if (missing.length > 0) {
+      return {
+        kind: 'ask_followup',
+        reply: enforceNoForbiddenPromises(msgAskMissingAddress(lang, missing), lang),
+        draftAddress: merged,
+      };
+    }
+
+    const payload = {
+      line1: merged.line1!,
+      landmark: merged.landmark!,
+      city: merged.city!,
+      pincode: merged.pincode!,
+    };
+    const pending: PendingAction = {
+      type: 'address_update',
+      payload,
+      idempotency_key: makeIdempotencyKey(c.awb, 'address', payload),
+      summary_text: `Update address → ${payload.line1}, ${payload.landmark}, ${payload.pincode}`,
+    };
+    return {
+      kind: 'propose_action',
+      reply: enforceNoForbiddenPromises(msgConfirmAddress(lang, payload), lang),
+      pending,
+      draftAddress: null,
+    };
+  }
+
+  // 9. Re-attempt date & slot flow.
+  const dateEx = extractDate(trimmed, now);
+  const slotEx = extractSlot(trimmed);
+
+  if (dateEx.invalidReason) {
+    return {
+      kind: 'ask_followup',
+      reply: enforceNoForbiddenPromises(
+        msgInvalidDate(lang, dateEx.invalidReason, getValidReattemptDates(now)),
+        lang,
+      ),
+    };
+  }
+
+  if (slotEx.unsupported) {
+    return {
+      kind: 'ask_followup',
+      reply: enforceNoForbiddenPromises(
+        lang === 'en'
+          ? 'Sorry, night deliveries are not available. Please choose morning, afternoon, or evening.'
+          : msgAskClarify(lang, c.reason_code),
+        lang,
+      ),
+    };
+  }
+
+  if (dateEx.date || slotEx.slot) {
+    if (!brandConfig.allowed_actions.includes('reattempt')) {
+      return {
+        kind: 'ask_followup',
+        reply: enforceNoForbiddenPromises(msgActionDisabledForBrand(lang, c.brand, 're-attempt'), lang),
+        needsAttentionReason: 'brand_policy_disallows_reattempt',
+      };
+    }
+    const validDates = getValidReattemptDates(now);
+    const chosenDate = dateEx.date || validDates[0];
+    const chosenSlot = slotEx.slot;
+
+    if (!chosenSlot) {
+      return {
+        kind: 'ask_followup',
+        reply: enforceNoForbiddenPromises(
+          lang === 'en'
+            ? `Got it, ${chosenDate}. Which time slot works best: morning, afternoon, or evening?`
+            : lang === 'hinglish'
+              ? `Theek hai, ${chosenDate}. Kaunsa slot theek rahega: subah, dopahar ya shaam?`
+              : lang === 'hi'
+                ? `ठीक है, ${chosenDate}। कौन-सा समय सही रहेगा: सुबह, दोपहर या शाम?`
+                : `சரி, ${chosenDate}. எந்த நேரம் வசதியானது: காலை, மதியம் அல்லது மாலை?`,
+          lang,
+        ),
+      };
+    }
+
+    if (!validateSlot(chosenSlot)) {
+      return {
+        kind: 'ask_followup',
+        reply: enforceNoForbiddenPromises(msgAskClarify(lang, c.reason_code), lang),
+      };
+    }
+
+    const payload = { date: chosenDate, slot: chosenSlot, note: 'Customer confirmed via DellOS NDR Rescue' };
+    const pending: PendingAction = {
+      type: 'reattempt',
+      payload,
+      idempotency_key: makeIdempotencyKey(c.awb, 'reattempt', { date: chosenDate, slot: chosenSlot }),
+      summary_text: `Re-attempt on ${chosenDate} (${chosenSlot})`,
+    };
+    return {
+      kind: 'propose_action',
+      reply: enforceNoForbiddenPromises(msgConfirmReattempt(lang, chosenDate, chosenSlot), lang),
+      pending,
+    };
+  }
+
+  // 10. Unclear fallback.
+  return {
+    kind: 'ask_followup',
+    reply: enforceNoForbiddenPromises(msgAskClarify(lang, c.reason_code), lang),
+    markUnclear: true,
+    needsAttentionReason: c.unclear_count + 1 >= 2 ? 'repeated_unclear_replies' : undefined,
+  };
+}

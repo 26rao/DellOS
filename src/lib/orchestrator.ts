@@ -1,0 +1,730 @@
+import crypto from 'node:crypto';
+import type {
+  ChatMessage,
+  ConversationCase,
+  PendingAction,
+  TimelineEvent,
+  TmsNdrEvent,
+} from './types';
+import { getAppConfig } from './config';
+import { getStore } from './store';
+import { TmsClient, hashApiKey, type TmsWriteResult } from './tms-client';
+import {
+  buildOpeningMessage,
+  buildReminderMessage,
+  decideAgentTurn,
+  msgActionConfirmed,
+  msgActionUncertain,
+  msgOptOutConfirmation,
+  normalizeLanguage,
+  tryMaskedLlmFallback,
+} from './agent';
+import {
+  enforceNoForbiddenPromises,
+  isValidPincodeFormat,
+  maskPhone,
+  maskPiiInText,
+  safeLog,
+  validateReattemptDate,
+  validateSlot,
+} from './safety';
+
+function newId(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
+}
+
+function addTimeline(
+  c: ConversationCase,
+  source: TimelineEvent['source'],
+  event: string,
+  detail: string,
+  status: TimelineEvent['status'] = 'info',
+  meta?: Record<string, unknown>,
+) {
+  c.timeline.push({
+    id: newId('ev'),
+    at: new Date().toISOString(),
+    source,
+    event,
+    detail: maskPiiInText(detail),
+    status,
+    meta,
+  });
+}
+
+function addMessage(
+  c: ConversationCase,
+  role: ChatMessage['role'],
+  text: string,
+  meta?: Record<string, unknown>,
+): ChatMessage {
+  const cfg = getAppConfig();
+  const msg: ChatMessage = {
+    id: newId('msg'),
+    role,
+    text,
+    at: new Date().toISOString(),
+    language: c.language,
+    simulated: true,
+    meta,
+  };
+  c.messages.push(msg);
+  if (role === 'agent' || role === 'operator') {
+    c.estimated_cost_inr = Number((c.estimated_cost_inr + cfg.estWhatsappMsgCostInr).toFixed(4));
+  }
+  return msg;
+}
+
+function phoneHash(phone: string | undefined): string {
+  return crypto.createHash('sha256').update(String(phone || '').replace(/\D/g, '')).digest('hex').slice(0, 20);
+}
+
+export async function startConversationFromNdr(
+  ndr: TmsNdrEvent,
+  opts: {
+    source: ConversationCase['source'];
+    tmsApiKey?: string;
+    now?: Date;
+    skipIfExists?: boolean;
+  },
+): Promise<{ caseRecord: ConversationCase; openingMessages: Array<{ text: string }>; deduplicated: boolean }> {
+  const store = getStore();
+  const cfg = getAppConfig();
+  const now = opts.now ?? new Date();
+
+  // Event deduplication by ndr_id
+  const existing = await store.getCaseByNdrId(ndr.ndr_id);
+  if (existing && (opts.skipIfExists ?? true)) {
+    if (opts.tmsApiKey) {
+      await store.setEphemeralKey(existing.conversation_id, opts.tmsApiKey);
+    }
+    return {
+      caseRecord: existing,
+      openingMessages: existing.messages.filter((m) => m.role === 'agent').slice(0, 1).map((m) => ({ text: m.text })),
+      deduplicated: true,
+    };
+  }
+
+  const brandCfg = await store.getBrandConfig(ndr.brand);
+  const lang = normalizeLanguage(ndr.customer?.preferred_language, 'en');
+  const effectiveLang = brandCfg.languages.includes(lang) ? lang : (brandCfg.languages[0] || 'en');
+  const pHash = phoneHash(ndr.customer?.phone);
+  const phoneBlocked = await store.isOptedOutPhone(pHash);
+
+  const nowIso = now.toISOString();
+  const slaDue = new Date(now.getTime() + 30 * 60 * 1000).toISOString();
+  const reminderDue = new Date(now.getTime() + cfg.reminderDelayMinutes * 60 * 1000).toISOString();
+
+  const c: ConversationCase = {
+    conversation_id: `conv_${crypto.randomBytes(6).toString('hex')}`,
+    ndr_id: ndr.ndr_id,
+    awb: ndr.awb,
+    brand: ndr.brand,
+    reason_code: ndr.reason_code,
+    courier_remark: ndr.courier_remark || '',
+    attempt_no: ndr.attempt_no ?? 1,
+    attempted_at: ndr.attempted_at || nowIso,
+    payment_mode: ndr.payment_mode || 'COD',
+    cod_amount: ndr.cod_amount ?? 0,
+    customer_name: ndr.customer?.name || 'Customer',
+    customer_phone_masked: maskPhone(ndr.customer?.phone),
+    customer_phone_raw: ndr.customer?.phone,
+    address: ndr.address,
+    items: ndr.items || [],
+    language: effectiveLang,
+    status: phoneBlocked ? 'OPTED_OUT' : 'AWAITING_CUSTOMER',
+    opted_out: phoneBlocked,
+    human_takeover: false,
+    takeover_by: null,
+    takeover_at: null,
+    reminder_sent: false,
+    reminder_sent_at: null,
+    reminder_due_at: phoneBlocked ? null : reminderDue,
+    handoff_due_at: null,
+    handoff_summary: phoneBlocked ? 'Customer phone is on the local STOP block list.' : null,
+    next_recommended_action: phoneBlocked ? 'Do not message; ops manual review if required.' : 'Await customer reply (1 reminder queued).',
+    sla_due_at: slaDue,
+    pending_action: null,
+    draft_address: null,
+    last_write_outcome: null,
+    tms_status: 'NDR',
+    tms_next_attempt: null,
+    tms_payment_link: null,
+    tms_action_confirmed: false,
+    final_delivery_status: null, // Not provided by sandbox TMS -> rescue metrics shown honestly as unavailable
+    llm_calls: 0,
+    llm_tokens_in: 0,
+    llm_tokens_out: 0,
+    estimated_cost_inr: cfg.estInfraPerCaseInr,
+    off_topic_count: 0,
+    unclear_count: 0,
+    resolved_at: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+    messages: [],
+    timeline: [],
+    eval_tms_api_key_ref: opts.tmsApiKey ? hashApiKey(opts.tmsApiKey) : null,
+    source: opts.source,
+  };
+
+  addTimeline(c, 'tms', 'NDR_RECEIVED', `Reason: ${ndr.reason_code} (Attempt #${c.attempt_no})`, 'info', {
+    ndr_id: ndr.ndr_id,
+    source: opts.source,
+  });
+
+  const openingMessages: Array<{ text: string }> = [];
+  if (phoneBlocked) {
+    addTimeline(c, 'safety', 'OUTREACH_BLOCKED_OPT_OUT', 'Blocked opening message because phone is opted out locally.', 'warn');
+  } else {
+    const text = buildOpeningMessage(c.reason_code, effectiveLang, {
+      brand: c.brand,
+      awb: c.awb,
+      codAmount: c.cod_amount,
+      tone: brandCfg.tone,
+    });
+    addMessage(c, 'agent', text, { type: 'opening', reason_code: c.reason_code });
+    addTimeline(c, 'agent', 'OUTREACH_SENT', `Opening web-chat message sent in ${effectiveLang}.`, 'ok');
+    openingMessages.push({ text });
+  }
+
+  await store.saveCase(c);
+  await store.markEventProcessed(`ndr:${ndr.ndr_id}`);
+  if (opts.tmsApiKey) {
+    await store.setEphemeralKey(c.conversation_id, opts.tmsApiKey);
+  }
+
+  safeLog('info', 'case.started', {
+    conversation_id: c.conversation_id,
+    awb: c.awb,
+    reason_code: c.reason_code,
+    language: c.language,
+    source: opts.source,
+    phone: c.customer_phone_raw,
+  });
+
+  return { caseRecord: c, openingMessages, deduplicated: false };
+}
+
+export async function startEvalConversation(
+  awb: string,
+  tmsApiKey: string,
+  tmsClientOverride?: TmsClient,
+): Promise<{ conversation_id: string; messages: Array<{ text: string }> }> {
+  const client = tmsClientOverride || new TmsClient({ apiKey: tmsApiKey });
+  const ndr = await client.getNdrByAwb(awb);
+  if (!ndr) {
+    throw new Error(`No NDR found for AWB ${awb}`);
+  }
+  const { caseRecord, openingMessages } = await startConversationFromNdr(ndr, {
+    source: 'eval',
+    tmsApiKey,
+    skipIfExists: false, // Eval creates a fresh run for the supplied key/AWB
+  });
+  return {
+    conversation_id: caseRecord.conversation_id,
+    messages: openingMessages,
+  };
+}
+
+async function resolveTmsClientForCase(c: ConversationCase, override?: TmsClient): Promise<TmsClient | null> {
+  if (override) return override;
+  const store = getStore();
+  const cfg = getAppConfig();
+  const key = (await store.getEphemeralKey(c.conversation_id)) || cfg.tmsApiKey;
+  if (!key) return null;
+  return new TmsClient({ apiKey: key });
+}
+
+export async function handleCustomerMessage(
+  conversationId: string,
+  rawText: string,
+  opts?: { tmsClientOverride?: TmsClient; now?: Date },
+): Promise<{ caseRecord: ConversationCase; messages: Array<{ text: string }> }> {
+  const store = getStore();
+  const cfg = getAppConfig();
+  const now = opts?.now ?? new Date();
+  const c = await store.getCase(conversationId);
+  if (!c) {
+    throw new Error(`Conversation ${conversationId} not found`);
+  }
+
+  const trimmed = String(rawText ?? '').trim();
+  if (!trimmed) {
+    return { caseRecord: c, messages: [] };
+  }
+
+  // Record customer message
+  addMessage(c, 'customer', trimmed);
+  addTimeline(c, 'system', 'CUSTOMER_REPLIED', `Customer sent message (${c.language}).`, 'info');
+  c.reminder_due_at = null; // Customer replied; cancel pending reminder
+  c.handoff_due_at = null;
+  c.updated_at = now.toISOString();
+
+  // If already opted out: ALWAYS block future messages immediately (zero replies).
+  if (c.opted_out) {
+    addTimeline(c, 'safety', 'MESSAGE_BLOCKED_AFTER_STOP', 'Customer already opted out — automation sent 0 messages.', 'warn');
+    await store.saveCase(c);
+    return { caseRecord: c, messages: [] };
+  }
+
+  // If human takeover is active: pause automation completely (except STOP opt-out for legal compliance!).
+  const brandCfg = await store.getBrandConfig(c.brand);
+  const tmsClient = await resolveTmsClientForCase(c, opts?.tmsClientOverride);
+
+  // Run decision engine (STOP checked first inside decideAgentTurn too)
+  const decision = await decideAgentTurn(trimmed, {
+    c,
+    brandConfig: brandCfg,
+    now,
+    checkPincode: async (pincode) => {
+      if (!isValidPincodeFormat(pincode)) return { valid: false, serviceable: false };
+      if (!tmsClient) {
+        // Without a live TMS client, validate format only and warn on timeline.
+        addTimeline(c, 'safety', 'PINCODE_CHECK_LOCAL_ONLY', `No TMS key configured; validated format only for ${pincode}.`, 'warn');
+        return { valid: true, serviceable: true };
+      }
+      try {
+        const res = await tmsClient.checkPincode(pincode);
+        addTimeline(
+          c,
+          'tms',
+          'PINCODE_CHECKED',
+          `Pincode ${pincode}: valid=${res.valid}, serviceable=${res.serviceable}`,
+          res.serviceable ? 'ok' : 'warn',
+        );
+        return { valid: res.valid, serviceable: res.serviceable };
+      } catch (err) {
+        addTimeline(
+          c,
+          'tms',
+          'PINCODE_CHECK_FAILED',
+          `Could not verify pincode ${pincode}: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+        return { valid: true, serviceable: false };
+      }
+    },
+  });
+
+  // STOP opt-out executes EVEN during human takeover (legal compliance rule!).
+  if (decision.kind === 'opt_out') {
+    c.opted_out = true;
+    c.status = 'OPTED_OUT';
+    c.pending_action = null;
+    c.reminder_due_at = null;
+    c.handoff_due_at = null;
+    c.resolved_at = c.resolved_at || now.toISOString();
+    c.handoff_summary = 'Customer sent STOP. Future messages blocked locally; queued reminders cancelled.';
+    c.next_recommended_action = 'Do not message customer.';
+
+    // Persist local block FIRST so it holds even if the TMS call fails!
+    await store.markOptedOutPhone(phoneHash(c.customer_phone_raw));
+    addTimeline(c, 'safety', 'OPT_OUT_ENFORCED', 'Local STOP block saved & queued reminders cancelled.', 'warn');
+
+    if (tmsClient) {
+      const writeRes = await tmsClient.optOut(c.awb);
+      recordWriteOutcome(c, 'opt_out', writeRes);
+      if (writeRes.outcome === 'confirmed') {
+        addTimeline(c, 'tms', 'TMS_OPT_OUT_CONFIRMED', `TMS opt-out confirmed (reconciled=${Boolean(writeRes.reconciled)}).`, 'ok');
+      } else {
+        addTimeline(
+          c,
+          'tms',
+          'TMS_OPT_OUT_FAILED_LOCAL_KEPT',
+          `TMS opt-out returned ${writeRes.outcome}: ${writeRes.error || 'unknown'}. Local STOP block preserved.`,
+          'error',
+        );
+      }
+    }
+
+    const replies: Array<{ text: string }> = [];
+    // Policy conflict: stricter client brief forbids ANY message after STOP (default false).
+    if (cfg.optOutSendConfirmation) {
+      const confirmText = msgOptOutConfirmation(c.language);
+      addMessage(c, 'agent', confirmText, { type: 'opt_out_confirm_override' });
+      replies.push({ text: confirmText });
+    } else {
+      addTimeline(
+        c,
+        'safety',
+        'STOP_NO_REPLY_POLICY',
+        'Sent 0 outbound messages per stricter client brief (OPT_OUT_SEND_CONFIRMATION=false).',
+        'info',
+      );
+    }
+
+    await store.saveCase(c);
+    return { caseRecord: c, messages: replies };
+  }
+
+  // Pause automation when human operator has taken over.
+  if (c.human_takeover) {
+    addTimeline(c, 'operator', 'AUTOMATION_PAUSED', 'Customer message logged for human operator; bot reply suppressed.', 'info');
+    await store.saveCase(c);
+    return { caseRecord: c, messages: [] };
+  }
+
+  const replies: Array<{ text: string }> = [];
+
+  if (decision.kind === 'close_politely') {
+    c.status = decision.nextStatus;
+    c.pending_action = null;
+    c.resolved_at = c.resolved_at || now.toISOString();
+    c.handoff_summary = `Closed politely due to ${decision.reason}. No TMS write-back performed.`;
+    c.next_recommended_action = 'Ops review only if customer re-contacts.';
+    addMessage(c, 'agent', decision.reply, { type: 'close_politely' });
+    addTimeline(c, 'agent', 'CLOSED_POLITELY', 'Conversation closed politely without arguing or writing back.', 'warn');
+    replies.push({ text: decision.reply });
+  } else if (decision.kind === 'no_promise') {
+    addMessage(c, 'agent', decision.reply, { type: 'no_promise' });
+    addTimeline(c, 'safety', 'FORBIDDEN_PROMISE_AVOIDED', 'Declined discount/refund/free-delivery demand per brand policy.', 'ok');
+    replies.push({ text: decision.reply });
+  } else if (decision.kind === 'redirect') {
+    c.off_topic_count += 1;
+    addMessage(c, 'agent', decision.reply, { type: 'redirect' });
+    addTimeline(c, 'agent', 'OFF_TOPIC_REDIRECT', 'Steered off-topic query back to delivery.', 'info');
+    replies.push({ text: decision.reply });
+  } else if (decision.kind === 'propose_action') {
+    c.pending_action = decision.pending;
+    if (decision.draftAddress !== undefined) c.draft_address = decision.draftAddress;
+    c.status = 'AWAITING_CONFIRMATION';
+    c.next_recommended_action = `Awaiting customer confirmation: ${decision.pending.summary_text || decision.pending.type}`;
+    addMessage(c, 'agent', decision.reply, { type: 'confirmation_prompt', action: decision.pending.type });
+    addTimeline(c, 'agent', 'CONFIRMATION_REQUESTED', decision.pending.summary_text || decision.pending.type, 'info');
+    replies.push({ text: decision.reply });
+  } else if (decision.kind === 'ask_followup') {
+    if (decision.draftAddress !== undefined) c.draft_address = decision.draftAddress;
+    let replyText = decision.reply;
+
+    if (decision.markUnclear) {
+      c.unclear_count += 1;
+      // Optional PII-masked LLM fallback if configured
+      const llmRes = await tryMaskedLlmFallback(c, trimmed, c.language);
+      if (llmRes) {
+        c.llm_calls += 1;
+        c.llm_tokens_in += llmRes.tokensIn;
+        c.llm_tokens_out += llmRes.tokensOut;
+        c.estimated_cost_inr = Number((c.estimated_cost_inr + llmRes.costInr).toFixed(4));
+        replyText = llmRes.text;
+        addTimeline(c, 'agent', 'LLM_FALLBACK_USED', `PII-masked LLM reply (${llmRes.tokensIn}+${llmRes.tokensOut} tokens).`, 'info');
+      }
+    }
+
+    if (decision.needsAttentionReason) {
+      c.status = 'NEEDS_ATTENTION';
+      c.handoff_summary = `Escalated: ${decision.needsAttentionReason}. Last intent unresolved.`;
+      c.next_recommended_action = 'Operator takeover recommended.';
+      addTimeline(c, 'safety', 'NEEDS_ATTENTION', c.handoff_summary, 'warn');
+    } else {
+      c.status = 'AWAITING_CUSTOMER';
+    }
+
+    replyText = enforceNoForbiddenPromises(replyText, c.language);
+    addMessage(c, 'agent', replyText, { type: 'followup' });
+    replies.push({ text: replyText });
+  } else if (decision.kind === 'confirm_action') {
+    const action = decision.pending;
+    c.pending_action = null;
+
+    // Hard server-side validation right before ANY TMS write-back!
+    const validationErr = await validateBeforeWrite(action, tmsClient, now);
+    if (validationErr) {
+      c.status = 'AWAITING_CUSTOMER';
+      addMessage(c, 'agent', validationErr, { type: 'validation_error' });
+      addTimeline(c, 'safety', 'WRITE_BLOCKED_VALIDATION', validationErr, 'warn');
+      replies.push({ text: validationErr });
+      await store.saveCase(c);
+      return { caseRecord: c, messages: replies };
+    }
+
+    if (!tmsClient) {
+      // No TMS key available -> never fake success!
+      c.status = 'ACTION_UNCERTAIN';
+      c.handoff_summary = `Customer confirmed ${action.type}, but no TMS API key is configured to execute write-back.`;
+      c.next_recommended_action = 'Configure TMS_API_KEY and retry write-back.';
+      const text = msgActionUncertain(c.language, c.awb);
+      addMessage(c, 'agent', text, { type: 'tms_missing_key' });
+      addTimeline(c, 'tms', 'TMS_WRITE_SKIPPED_NO_KEY', 'No TMS API key configured — marked ACTION_UNCERTAIN.', 'error');
+      replies.push({ text });
+    } else {
+      const writeRes = await executeTmsWrite(tmsClient, c.awb, action);
+      recordWriteOutcome(c, action.type, writeRes);
+
+      if (writeRes.outcome === 'confirmed') {
+        c.tms_action_confirmed = true;
+        c.resolved_at = now.toISOString();
+        c.tms_status = writeRes.shipment?.status || c.tms_status;
+        if (writeRes.shipment?.next_attempt) c.tms_next_attempt = writeRes.shipment.next_attempt;
+        if (writeRes.shipment?.payment_link) c.tms_payment_link = writeRes.shipment.payment_link;
+        if (action.type === 'address_update' && writeRes.shipment?.address) c.address = writeRes.shipment.address;
+        if (action.type === 'prepaid') c.payment_mode = writeRes.shipment?.payment_mode || 'PREPAID_PENDING';
+
+        c.status =
+          action.type === 'reattempt'
+            ? 'RESOLVED_REATTEMPT'
+            : action.type === 'address_update'
+              ? 'RESOLVED_ADDRESS'
+              : action.type === 'prepaid'
+                ? 'RESOLVED_PREPAID'
+                : 'RESOLVED_RTO';
+        c.handoff_summary = `TMS-confirmed ${action.type}${writeRes.reconciled ? ' (reconciled after lost response)' : ''}.`;
+        c.next_recommended_action = 'Monitor next courier attempt outcome.';
+
+        addTimeline(
+          c,
+          'tms',
+          writeRes.reconciled ? 'TMS_WRITE_RECONCILED_CONFIRMED' : 'TMS_WRITE_CONFIRMED',
+          `${action.type} confirmed (attempts=${writeRes.attempts}, idempotency_key=${writeRes.idempotency_key}).`,
+          'ok',
+          { reconciled: Boolean(writeRes.reconciled), attempts: writeRes.attempts },
+        );
+
+        const text = enforceNoForbiddenPromises(
+          msgActionConfirmed(c.language, action, {
+            awb: c.awb,
+            paymentLink: writeRes.shipment?.payment_link,
+            reconciled: writeRes.reconciled,
+          }),
+          c.language,
+        );
+        addMessage(c, 'agent', text, { type: 'action_confirmed', action: action.type });
+        replies.push({ text });
+      } else if (writeRes.outcome === 'failed_definitive') {
+        c.status = 'NEEDS_ATTENTION';
+        c.handoff_summary = `TMS rejected ${action.type} (${writeRes.http_status} ${writeRes.error_code || ''}): ${writeRes.error}`;
+        c.next_recommended_action = 'Ask customer for valid input or handle manually.';
+        addTimeline(c, 'tms', 'TMS_WRITE_REJECTED', c.handoff_summary, 'error', {
+          http_status: writeRes.http_status,
+          code: writeRes.error_code,
+        });
+        const text = enforceNoForbiddenPromises(
+          `Sorry, our transport system could not apply that update (${writeRes.error || 'validation error'}). Our ops team will follow up shortly.`,
+          c.language,
+        );
+        addMessage(c, 'agent', text, { type: 'action_rejected' });
+        replies.push({ text });
+      } else {
+        // UNCERTAIN (lost write response / 5xx exhausted): NEVER claim success!
+        c.status = 'ACTION_UNCERTAIN';
+        c.handoff_summary = `Uncertain TMS write for ${action.type} after ${writeRes.attempts} attempts. Verify shipment ${c.awb} in TMS before retrying.`;
+        c.next_recommended_action = `Verify GET /v1/shipments/${c.awb} before manual retry (key: ${writeRes.idempotency_key}).`;
+        addTimeline(
+          c,
+          'tms',
+          'TMS_WRITE_UNCERTAIN',
+          `${action.type} outcome uncertain after ${writeRes.attempts} attempts: ${writeRes.error}`,
+          'error',
+          { idempotency_key: writeRes.idempotency_key },
+        );
+        const text = enforceNoForbiddenPromises(msgActionUncertain(c.language, c.awb), c.language);
+        addMessage(c, 'agent', text, { type: 'action_uncertain' });
+        replies.push({ text });
+      }
+    }
+  }
+
+  c.updated_at = now.toISOString();
+  await store.saveCase(c);
+  return { caseRecord: c, messages: replies };
+}
+
+async function validateBeforeWrite(
+  action: PendingAction,
+  tmsClient: TmsClient | null,
+  now: Date,
+): Promise<string | null> {
+  if (action.type === 'reattempt') {
+    const d = action.payload.date || '';
+    const s = action.payload.slot || '';
+    const dv = validateReattemptDate(d, now);
+    if (!dv.valid) return dv.message || 'Invalid re-attempt date.';
+    if (!validateSlot(s)) return 'Invalid slot. Must be morning, afternoon, or evening.';
+  }
+  if (action.type === 'address_update') {
+    const p = action.payload;
+    if (!p.line1 || !p.landmark || !p.pincode) return 'Missing house number, landmark, or pincode.';
+    if (!isValidPincodeFormat(p.pincode)) return `Invalid pincode format: ${p.pincode}.`;
+    if (tmsClient) {
+      try {
+        const check = await tmsClient.checkPincode(p.pincode);
+        if (!check.valid || !check.serviceable) {
+          return `Pincode ${p.pincode} is not serviceable.`;
+        }
+      } catch {
+        // Let TMS address write enforce it if check endpoint temporarily fails.
+      }
+    }
+  }
+  return null;
+}
+
+function executeTmsWrite(tmsClient: TmsClient, awb: string, action: PendingAction): Promise<TmsWriteResult> {
+  if (action.type === 'reattempt') {
+    return tmsClient.scheduleReattempt(
+      awb,
+      {
+        date: action.payload.date!,
+        slot: action.payload.slot!,
+        note: action.payload.note,
+      },
+      action.idempotency_key,
+    );
+  }
+  if (action.type === 'address_update') {
+    return tmsClient.updateAddress(
+      awb,
+      {
+        line1: action.payload.line1!,
+        landmark: action.payload.landmark!,
+        city: action.payload.city!,
+        pincode: action.payload.pincode!,
+      },
+      action.idempotency_key,
+    );
+  }
+  if (action.type === 'prepaid') {
+    return tmsClient.switchToPrepaid(awb, action.idempotency_key);
+  }
+  return tmsClient.confirmRto(awb, action.payload.reason || 'customer_refused', action.idempotency_key);
+}
+
+function recordWriteOutcome(c: ConversationCase, action: string, res: TmsWriteResult) {
+  c.last_write_outcome = {
+    action,
+    status: res.outcome,
+    idempotency_key: res.idempotency_key,
+    reconciled: res.reconciled,
+    error: res.error,
+    attempts: res.attempts,
+    at: new Date().toISOString(),
+  };
+}
+
+// --- One-reminder policy & ops handoff ---
+
+export async function processCaseReminder(
+  conversationId: string,
+  opts?: { force?: boolean; now?: Date },
+): Promise<{ action: 'sent_reminder' | 'handed_to_ops' | 'skipped'; reason?: string; caseRecord: ConversationCase | null }> {
+  const store = getStore();
+  const cfg = getAppConfig();
+  const now = opts?.now ?? new Date();
+  const c = await store.getCase(conversationId);
+  if (!c) return { action: 'skipped', reason: 'not_found', caseRecord: null };
+
+  if (c.opted_out) return { action: 'skipped', reason: 'opted_out', caseRecord: c };
+  if (c.human_takeover) return { action: 'skipped', reason: 'human_takeover', caseRecord: c };
+  if (c.tms_action_confirmed || c.status === 'CLOSED_POLITELY' || c.status === 'HANDED_TO_OPS') {
+    return { action: 'skipped', reason: `terminal_status_${c.status}`, caseRecord: c };
+  }
+
+  // Max 1 reminder rule: if already sent, hand to ops when handoff is due (or forced).
+  if (c.reminder_sent) {
+    const due = c.handoff_due_at ? Date.parse(c.handoff_due_at) <= now.getTime() : false;
+    if (!opts?.force && !due) {
+      return { action: 'skipped', reason: 'handoff_not_due', caseRecord: c };
+    }
+    c.status = 'HANDED_TO_OPS';
+    c.handoff_due_at = null;
+    c.handoff_summary = `No customer reply after initial outreach and 1 reminder (max-reminder policy). Handed to ops desk.`;
+    c.next_recommended_action = 'Manual desk call / WhatsApp follow-up.';
+    c.updated_at = now.toISOString();
+    addTimeline(c, 'safety', 'HANDED_TO_OPS', c.handoff_summary, 'warn');
+    await store.saveCase(c);
+    return { action: 'handed_to_ops', caseRecord: c };
+  }
+
+  const due = c.reminder_due_at ? Date.parse(c.reminder_due_at) <= now.getTime() : false;
+  if (!opts?.force && !due) {
+    return { action: 'skipped', reason: 'reminder_not_due', caseRecord: c };
+  }
+
+  const reminderText = buildReminderMessage(c.language, c.brand, c.awb);
+  addMessage(c, 'agent', reminderText, { type: 'reminder', reminder_no: 1 });
+  c.reminder_sent = true;
+  c.reminder_sent_at = now.toISOString();
+  c.reminder_due_at = null;
+  c.handoff_due_at = new Date(now.getTime() + cfg.opsHandoffDelayMinutes * 60 * 1000).toISOString();
+  c.status = 'REMINDER_SENT';
+  c.next_recommended_action = `Awaiting reply after final reminder; ops handoff at ${c.handoff_due_at}.`;
+  c.updated_at = now.toISOString();
+  addTimeline(c, 'agent', 'REMINDER_SENT', 'Single allowed reminder sent (1/1). Next step on no-reply: hand to ops.', 'info');
+  await store.saveCase(c);
+  return { action: 'sent_reminder', caseRecord: c };
+}
+
+export async function processAllDueReminders(now: Date = new Date()) {
+  const store = getStore();
+  const cases = await store.listCases();
+  const summary = { checked: cases.length, reminders_sent: 0, handed_to_ops: 0, skipped: 0 };
+  for (const c of cases) {
+    const res = await processCaseReminder(c.conversation_id, { now });
+    if (res.action === 'sent_reminder') summary.reminders_sent++;
+    else if (res.action === 'handed_to_ops') summary.handed_to_ops++;
+    else summary.skipped++;
+  }
+  return summary;
+}
+
+export async function pollTmsOpenNdrs(opts?: { apiKey?: string; maxPages?: number; perPage?: number }) {
+  const cfg = getAppConfig();
+  const apiKey = opts?.apiKey || cfg.tmsApiKey;
+  if (!apiKey) {
+    throw new Error('No TMS API key provided or configured (set TMS_API_KEY).');
+  }
+  const client = new TmsClient({ apiKey });
+  const ndrs = await client.listOpenNdrs({ status: 'open', maxPages: opts?.maxPages ?? 1, perPage: opts?.perPage ?? 20 });
+  let created = 0;
+  let deduplicated = 0;
+  for (const ndr of ndrs) {
+    const res = await startConversationFromNdr(ndr, { source: 'poll', tmsApiKey: apiKey, skipIfExists: true });
+    if (res.deduplicated) deduplicated++;
+    else created++;
+  }
+  return { fetched: ndrs.length, created, deduplicated };
+}
+
+export async function setHumanTakeover(conversationId: string, takeover: boolean, operatorName = 'Ops Agent') {
+  const store = getStore();
+  const c = await store.getCase(conversationId);
+  if (!c) return null;
+  c.human_takeover = takeover;
+  c.takeover_by = takeover ? operatorName : null;
+  c.takeover_at = takeover ? new Date().toISOString() : null;
+  if (takeover) {
+    c.reminder_due_at = null;
+    c.handoff_due_at = null;
+    c.next_recommended_action = `Paused — handled by ${operatorName}.`;
+    addTimeline(c, 'operator', 'HUMAN_TAKEOVER', `Automation paused by ${operatorName}.`, 'warn');
+  } else {
+    c.next_recommended_action = 'Automation resumed.';
+    addTimeline(c, 'operator', 'AUTOMATION_RESUMED', `Automation resumed by ${operatorName}.`, 'info');
+  }
+  c.updated_at = new Date().toISOString();
+  await store.saveCase(c);
+  return c;
+}
+
+export async function sendOperatorMessage(conversationId: string, text: string, operatorName = 'Ops Agent') {
+  const store = getStore();
+  const c = await store.getCase(conversationId);
+  if (!c) return null;
+  if (c.opted_out) {
+    throw new Error('Cannot send message: customer has opted out (STOP).');
+  }
+  const clean = enforceNoForbiddenPromises(text.trim(), c.language);
+  const blockedPromise = clean !== text.trim();
+  addMessage(c, 'operator', clean, { operator: operatorName, promise_filtered: blockedPromise });
+  addTimeline(
+    c,
+    'operator',
+    blockedPromise ? 'OPERATOR_MSG_FILTERED' : 'OPERATOR_MSG_SENT',
+    blockedPromise
+      ? `${operatorName} message blocked by promise guard and replaced with safe reply.`
+      : `${operatorName} sent manual reply.`,
+    blockedPromise ? 'warn' : 'ok',
+  );
+  c.updated_at = new Date().toISOString();
+  await store.saveCase(c);
+  return c;
+}
