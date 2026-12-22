@@ -1,10 +1,12 @@
 # DellOS | NDR Rescue — Progress Log & Submission Audit
 
-Last updated: 2026-12-22 (Submission-readiness audit pass)
+Last updated: 2026-12-22 (Delivery exceptions UI/UX redesign)
 
 ## Current Status
-- **Code, tests, eval, build, and local multi-server HTTP smoke tests:** All verified and passing.
-- **Deployment:** **Blocked on Vercel authentication** (`vercel whoami` returns `Logged out`) and Upstash Redis env setup.
+- **UI/UX redesign (`src/app/page.tsx`, `src/app/chat/page.tsx`):** Completed using Delhivery One / Shiprocket layout references (original DellOS styling, zero copied branding/business rules). Zero backend/business/eval-hook changes.
+- **Code, tests, build, and local API/TMS smoke checks:** All passing.
+- **Deployment:** **Not deployed / untouched per user instruction** (manual dashboard instructions provided; no Vercel/Upstash access performed after user stop).
+- **Visual browser QA (desktop/mobile):** **Untested** because Chrome remote debugging (`DevToolsActivePort`) was unavailable in this environment.
 - **GitHub repo eligibility (verified via GitHub API):** `26rao/DellOS`, `private: False`, `created_at: 2026-12-21T14:22:33Z`, `default_branch: main`.
 - **LLM status in demo:** Disabled / not configured (no `GEMINI_API_KEY` or `OPENAI_API_KEY`); deterministic multilingual engine handles all flows with `₹0.00` token cost.
 
@@ -49,6 +51,21 @@ Last updated: 2026-12-22 (Submission-readiness audit pass)
 - `a0628d6` — `2026-12-21 22:14:38 +0530` — `docs: complete phase A discovery, sandbox probe, and progress tracker`
 - `4c26b92` — `2026-12-21 22:25:57 +0530` — `feat: implement TMS client, multilingual agent, ops console, eval hooks, and tests`
 - `ef22368` — `2026-12-21 22:25:59 +0530` — `docs: add README, architecture, and updated progress log`
+
+- `c3a7628` — `2026-12-22 18:55:30 +0530` — `fix: harden Redis rate limit, PII redaction, Hindi confirm, Hobby cron, and submission audit`
+- `1d706ce` — `2026-12-22 19:09:52 +0530` — `fix: fail closed without Redis in prod, add locked poll cron, secure webhooks/crons`
+
+## UI Redesign Verification (2026-12-22)
+- `npm run typecheck`: exit `0`
+- `npm test`: **21/21 passed, 0 failed**
+- `npm run build`: exit `0` (Next.js `15.5.31`)
+- Local isolated server (`3105`, scratch SQLite DB, `ENABLE_EVAL_HOOKS=true`, real TMS sandbox):
+  - `GET /` rendered `"Delivery exceptions"`, `"Refresh cases"`, `"Create test case"`.
+  - `POST /api/tms/sandbox-ndr` (`DLVSC7A12E1F`, `COD_NOT_READY`) → `POST /api/cases/{id}/chat` (`prepaid UPI link` → `Yes, correct`) → `t2_status=RESOLVED_PREPAID`, `tms_confirmed=True`, `timeline_len=6`.
+  - Human takeover (`PATCH /api/cases/{id}` `takeover`) → Hindi reply suppressed (`bot_replies_while_paused=0`); `GET /api/cases?attention=true` returned `1`.
+  - `GET /api/metrics`: `total=2`, `resolved=1`, `delivery_data_available=False`, `rescued_pct=null` (honest `Unavailable`).
+  - Exact eval hooks (`DLVS94F6C771`) → `GET /v1/shipments/DLVS94F6C771` confirmed `REATTEMPT_SCHEDULED` (`morning`).
+- **Untested:** Visual browser screenshot/overflow QA at `1280×800` and `390×844` (Chrome DevTools remote debugging unavailable).
 
 ## Exact Next Step for User
 1. Log into Vercel (`vercel login`) or import `https://github.com/26rao/DellOS` in the Vercel dashboard.
