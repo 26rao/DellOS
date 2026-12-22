@@ -1,11 +1,39 @@
 import type { ConversationCase, DeliverySlot, Language } from './types';
 
-/** Strip raw phone and ephemeral TMS key references before sending cases to UI/API clients. */
+/** Strip raw phone, ephemeral TMS key refs, and raw street address lines before returning cases over HTTP APIs. */
 export function sanitizeCase(c: ConversationCase) {
-  const { customer_phone_raw: _omitPhone, eval_tms_api_key_ref: _omitKey, ...safe } = c;
+  const { customer_phone_raw: _omitPhone, eval_tms_api_key_ref: _omitKey, ...rest } = c;
   void _omitPhone;
   void _omitKey;
-  return safe;
+  return {
+    ...rest,
+    address: rest.address
+      ? {
+          ...rest.address,
+          line1: rest.address.line1 ? '[ADDRESS_REDACTED]' : rest.address.line1,
+          landmark: rest.address.landmark ? '[ADDRESS_REDACTED]' : rest.address.landmark,
+        }
+      : rest.address,
+    draft_address: rest.draft_address
+      ? {
+          ...rest.draft_address,
+          line1: rest.draft_address.line1 ? '[ADDRESS_REDACTED]' : rest.draft_address.line1,
+          landmark: rest.draft_address.landmark ? '[ADDRESS_REDACTED]' : rest.draft_address.landmark,
+        }
+      : rest.draft_address,
+    pending_action:
+      rest.pending_action?.type === 'address_update'
+        ? {
+            ...rest.pending_action,
+            summary_text: rest.pending_action.summary_text ? maskPiiInText(rest.pending_action.summary_text) : undefined,
+            payload: {
+              ...rest.pending_action.payload,
+              line1: rest.pending_action.payload.line1 ? '[ADDRESS_REDACTED]' : undefined,
+              landmark: rest.pending_action.payload.landmark ? '[ADDRESS_REDACTED]' : undefined,
+            },
+          }
+        : rest.pending_action,
+  };
 }
 
 /**

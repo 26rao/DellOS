@@ -14,8 +14,10 @@ import {
   containsForbiddenPromise,
   isStopRequest,
   maskPiiInText,
+  sanitizeCase,
   validateReattemptDate,
 } from '../src/lib/safety';
+import { tryMaskedLlmFallback } from '../src/lib/agent';
 import { computeMetrics } from '../src/lib/metrics';
 import type { TmsNdrEvent, TmsShipment } from '../src/lib/types';
 
@@ -313,4 +315,237 @@ test('Eval flow helpers start from TMS and complete write-back before returning'
   const r2 = await handleCustomerMessage(started.conversation_id, 'Yes, correct', { tmsClientOverride: client });
   assert.equal(r2.caseRecord.status, 'RESOLVED_PREPAID');
   assert.equal(shipment.payment_mode, 'PREPAID_PENDING');
+});
+
+test('Shared atomic Redis rate limiter enforces per-key cap and Retry-After block', async () => {
+  const redisCalls: unknown[][] = [];
+  let evalCount = 0;
+  const redisFetch: typeof fetch = async (_input, init) => {
+    const args = JSON.parse(String(init?.body || '[]')) as unknown[];
+    redisCalls.push(args);
+    if (args[0] === 'EVAL') {
+      evalCount++;
+      // Deny first request to verify backoff wait, allow second request
+      const result = evalCount === 1 ? [0, 50] : [1, 0];
+      return new Response(JSON.stringify({ result }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ result: 'OK' }), { status: 200 });
+  };
+
+  let tmsCalls = 0;
+  const client = new TmsClient({
+    apiKey: 'redis-key-1',
+    maxRetries: 1,
+    rateLimitPerMinute: 30,
+    sharedRateLimiter: { url: 'https://redis.mock', token: 'tok', fetchImpl: redisFetch },
+    fetchImpl: async () => {
+      tmsCalls++;
+      if (tmsCalls === 1) {
+        return new Response(JSON.stringify({ error: { code: 'RATE_LIMITED' } }), {
+          status: 429,
+          headers: { 'Retry-After': '0' },
+        });
+      }
+      return new Response(JSON.stringify({ pincode: '560038', valid: true, serviceable: true }), { status: 200 });
+    },
+  });
+
+  const pin = await client.checkPincode('560038');
+  assert.equal(pin.serviceable, true);
+  assert.equal(tmsCalls, 2);
+  const evalCalls = redisCalls.filter((c) => c[0] === 'EVAL');
+  assert.ok(evalCalls.length >= 2);
+  assert.match(String(evalCalls[0][3]), /^dellos:rl:/);
+  assert.match(String(evalCalls[0][4]), /^dellos:rl:block:/);
+});
+
+test('TMS pagination follows next_page until null', async () => {
+  const pages: string[] = [];
+  const client = new TmsClient({
+    apiKey: 'page-key',
+    disableWaitForTests: true,
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      pages.push(url.searchParams.get('page') || '');
+      if (url.searchParams.get('page') === '1') {
+        return new Response(JSON.stringify({ data: [makeNdr({ ndr_id: 'N1', awb: 'A1' })], page: 1, per_page: 1, total: 2, next_page: 2 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: [makeNdr({ ndr_id: 'N2', awb: 'A2' })], page: 2, per_page: 1, total: 2, next_page: null }), { status: 200 });
+    },
+  });
+  const list = await client.listOpenNdrs({ perPage: 1, maxPages: 5 });
+  assert.deepEqual(pages, ['1', '2']);
+  assert.deepEqual(list.map((x) => x.ndr_id), ['N1', 'N2']);
+});
+
+test('sanitizeCase strips raw phone, key ref, and street address lines', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const ndr = makeNdr({
+    address: { line1: '42 Secret Villa', landmark: 'Near Hidden Gate', city: 'Bengaluru', pincode: '560038' },
+  });
+  const { caseRecord } = await startConversationFromNdr(ndr, { source: 'eval', tmsApiKey: 'super-secret-tms-key' });
+  caseRecord.draft_address = { line1: '99 Private Lane', landmark: 'Old Well', city: 'Bengaluru', pincode: '560038' };
+  caseRecord.pending_action = {
+    type: 'address_update',
+    payload: { line1: '99 Private Lane', landmark: 'Old Well', city: 'Bengaluru', pincode: '560038' },
+    idempotency_key: 'k',
+    summary_text: 'Update Flat 99, Private Lane, 560038',
+  };
+  const safe = sanitizeCase(caseRecord);
+  const json = JSON.stringify(safe);
+  assert.doesNotMatch(json, /9876543210/);
+  assert.doesNotMatch(json, /customer_phone_raw/);
+  assert.doesNotMatch(json, /eval_tms_api_key_ref/);
+  assert.doesNotMatch(json, /42 Secret Villa/);
+  assert.doesNotMatch(json, /Near Hidden Gate/);
+  assert.doesNotMatch(json, /99 Private Lane/);
+  assert.doesNotMatch(json, /Old Well/);
+  assert.doesNotMatch(json, /super-secret-tms-key/);
+  assert.equal(safe.address.city, 'Bengaluru');
+});
+
+test('LLM prompt builder masks phone, email, pincode, and street address before fetch', async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+  let capturedBody = '';
+  process.env.GEMINI_API_KEY = 'fake-gemini-key-for-test';
+  globalThis.fetch = async (_input, init) => {
+    capturedBody = String(init?.body || '');
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'Please share your preferred date and slot.' }] } }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 12 },
+      }),
+      { status: 200 },
+    );
+  };
+  try {
+    const store = new MemoryStore();
+    setStoreForTests(store);
+    const ndr = makeNdr({ customer: { name: 'Asha', phone: '9876543210', preferred_language: 'en' } });
+    const { caseRecord } = await startConversationFromNdr(ndr, { source: 'demo' });
+    const res = await tryMaskedLlmFallback(
+      caseRecord,
+      'Call +91 9876543210 or email asha@example.com, Flat 12B, Rose Tower, pincode 560038',
+      'en',
+    );
+    assert.ok(res);
+    assert.doesNotMatch(capturedBody, /9876543210/);
+    assert.doesNotMatch(capturedBody, /asha@example\.com/);
+    assert.doesNotMatch(capturedBody, /Rose Tower/);
+    assert.doesNotMatch(capturedBody, /560038/);
+    assert.match(capturedBody, /\[PHONE_REDACTED\]/);
+  } finally {
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('Uncertain TMS write marks case ACTION_UNCERTAIN and appears in needs-attention count', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const monday = new Date('2026-12-21T06:00:00.000Z');
+  const ndr = makeNdr({ reason_code: 'CUSTOMER_NOT_REACHABLE' });
+  const { caseRecord } = await startConversationFromNdr(ndr, { source: 'demo', now: monday });
+  const failing = new TmsClient({
+    apiKey: 'k-unc',
+    maxRetries: 0,
+    disableWaitForTests: true,
+    fetchImpl: async () => {
+      throw new Error('socket hang up');
+    },
+  });
+  await handleCustomerMessage(caseRecord.conversation_id, 'Tomorrow morning please', { tmsClientOverride: failing, now: monday });
+  const r2 = await handleCustomerMessage(caseRecord.conversation_id, 'Yes', { tmsClientOverride: failing, now: monday });
+  assert.equal(r2.caseRecord.status, 'ACTION_UNCERTAIN');
+  assert.equal(r2.caseRecord.tms_action_confirmed, false);
+  const metrics = computeMetrics(await store.listCases());
+  assert.equal(metrics.action_uncertain_count, 1);
+  assert.equal(metrics.needs_attention_count, 1);
+});
+
+test('Novel non-copied Hindi, Hinglish, and Tamil flows including STOP during takeover', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const monday = new Date('2026-12-21T06:00:00.000Z');
+
+  function mockTmsFor(awb: string, initialPin = '560001') {
+    const shipment: TmsShipment = {
+      awb,
+      brand: 'boAt',
+      status: 'NDR',
+      payment_mode: 'COD',
+      address: { line1: '10 Main Rd', city: 'Bengaluru', pincode: initialPin },
+      next_attempt: null,
+      opted_out: false,
+    };
+    const client = new TmsClient({
+      apiKey: `k-${awb}`,
+      disableWaitForTests: true,
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        if (url.includes('/v1/pincodes/')) {
+          const pin = url.split('/').pop()!;
+          const valid = /^[1-9]\d{5}$/.test(pin);
+          return new Response(JSON.stringify({ pincode: pin, valid, serviceable: valid && pin !== '999999' }), { status: 200 });
+        }
+        if (url.endsWith('/reattempt')) {
+          shipment.status = 'REATTEMPT_SCHEDULED';
+          shipment.next_attempt = { date: body.date, slot: body.slot };
+        } else if (url.endsWith('/address')) {
+          shipment.address = { line1: body.line1, landmark: body.landmark, city: body.city, pincode: body.pincode };
+        } else if (url.endsWith('/payment-mode')) {
+          shipment.payment_mode = 'PREPAID_PENDING';
+        } else if (url.endsWith('/rto')) {
+          shipment.status = 'RTO_CONFIRMED';
+        } else if (url.endsWith('/opt-out')) {
+          shipment.opted_out = true;
+        }
+        return new Response(JSON.stringify(shipment), { status: 200 });
+      },
+    });
+    return { client, shipment };
+  }
+
+  // 1. Novel Hindi Devanagari reschedule
+  const hi = makeNdr({ awb: 'NOVEL_HI_1', customer: { name: 'Ravi', phone: '9111111101', preferred_language: 'hi' } });
+  const hiMock = mockTmsFor(hi.awb);
+  const hiStart = await startConversationFromNdr(hi, { source: 'demo', now: monday });
+  await handleCustomerMessage(hiStart.caseRecord.conversation_id, 'कल दोपहर को भेज दीजिएगा', { tmsClientOverride: hiMock.client, now: monday });
+  const hiDone = await handleCustomerMessage(hiStart.caseRecord.conversation_id, 'जी हाँ, ठीक है', { tmsClientOverride: hiMock.client, now: monday });
+  assert.equal(hiDone.caseRecord.status, 'RESOLVED_REATTEMPT');
+  assert.equal(hiMock.shipment.next_attempt?.slot, 'afternoon');
+
+  // 2. Novel Hinglish address + pincode + landmark
+  const hg = makeNdr({ awb: 'NOVEL_HG_1', reason_code: 'ADDRESS_ISSUE', customer: { name: 'Meera', phone: '9111111102', preferred_language: 'hinglish' } });
+  const hgMock = mockTmsFor(hg.awb);
+  const hgStart = await startConversationFromNdr(hg, { source: 'demo', now: monday });
+  await handleCustomerMessage(hgStart.caseRecord.conversation_id, 'Mera naya pata: House 17, Lotus Colony, Shiv Mandir ke paas, pincode 560038', { tmsClientOverride: hgMock.client, now: monday });
+  const hgDone = await handleCustomerMessage(hgStart.caseRecord.conversation_id, 'haan sahi hai', { tmsClientOverride: hgMock.client, now: monday });
+  assert.equal(hgDone.caseRecord.status, 'RESOLVED_ADDRESS');
+  assert.equal(hgMock.shipment.address.pincode, '560038');
+
+  // 3. Novel Tamil RTO + off-topic before it
+  const ta = makeNdr({ awb: 'NOVEL_TA_1', reason_code: 'CUSTOMER_REFUSED', customer: { name: 'Karthik', phone: '9111111103', preferred_language: 'ta' } });
+  const taMock = mockTmsFor(ta.awb);
+  const taStart = await startConversationFromNdr(ta, { source: 'demo', now: monday });
+  const taOff = await handleCustomerMessage(taStart.caseRecord.conversation_id, 'இன்றைய கிரிக்கெட் ஸ்கோர் என்ன?', { tmsClientOverride: taMock.client, now: monday });
+  assert.ok(taOff.messages.length === 1 && taMock.shipment.status === 'NDR');
+  await handleCustomerMessage(taStart.caseRecord.conversation_id, 'எனக்கு இந்த ஆர்டர் இனி வேண்டாம், திருப்பி அனுப்புங்கள்', { tmsClientOverride: taMock.client, now: monday });
+  const taDone = await handleCustomerMessage(taStart.caseRecord.conversation_id, 'ஆம் உறுதி', { tmsClientOverride: taMock.client, now: monday });
+  assert.equal(taDone.caseRecord.status, 'RESOLVED_RTO');
+  assert.equal(taMock.shipment.status, 'RTO_CONFIRMED');
+
+  // 4. STOP still executes even while human takeover is active
+  const tk = makeNdr({ awb: 'NOVEL_STOP_TK', customer: { name: 'Zoya', phone: '9111111104', preferred_language: 'en' } });
+  const tkMock = mockTmsFor(tk.awb);
+  const tkStart = await startConversationFromNdr(tk, { source: 'demo', now: monday });
+  await setHumanTakeover(tkStart.caseRecord.conversation_id, true, 'Fatima');
+  const stopTk = await handleCustomerMessage(tkStart.caseRecord.conversation_id, 'Do not message me again', { tmsClientOverride: tkMock.client, now: monday });
+  assert.equal(stopTk.messages.length, 0);
+  assert.equal(stopTk.caseRecord.opted_out, true);
+  assert.equal(tkMock.shipment.opted_out, true);
 });

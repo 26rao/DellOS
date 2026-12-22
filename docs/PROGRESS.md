@@ -1,69 +1,57 @@
-# DellOS | NDR Rescue — Progress Log
+# DellOS | NDR Rescue — Progress Log & Submission Audit
 
-Last updated: 2026-12-21 (Phases A–E complete, Phase F local verification complete)
+Last updated: 2026-12-22 (Submission-readiness audit pass)
 
-## Current Phase
-- **Phases A, B, C, D, E complete & verified locally.**
-- **Phase F:** `README.md`, `ARCHITECTURE.md`, and live local smoke test complete. Next: commit & push Phases B–F to `origin main`, then attempt public Vercel deployment (currently logged out on Vercel CLI).
+## Current Status
+- **Code, tests, eval, build, and local multi-server HTTP smoke tests:** All verified and passing.
+- **Deployment:** **Blocked on Vercel authentication** (`vercel whoami` returns `Logged out`) and Upstash Redis env setup.
+- **GitHub repo eligibility (verified via GitHub API):** `26rao/DellOS`, `private: False`, `created_at: 2026-12-21T14:22:33Z`, `default_branch: main`.
+- **LLM status in demo:** Disabled / not configured (no `GEMINI_API_KEY` or `OPENAI_API_KEY`); deterministic multilingual engine handles all flows with `₹0.00` token cost.
 
-## Completed Work
-### Phase A — Discovery & Recon (`a0628d6`, pushed)
-- Inspected workspace: clean repo on `main`, remote `https://github.com/26rao/DellOS`.
-- Verified GitHub repo eligibility: **PUBLIC**, created `2026-12-21T14:22:33Z`.
-- Probed live TMS sandbox (`https://d2fx6o52qv8n2b.cloudfront.net/`): auth, pagination, pincode checks, reattempt/address/payment-mode/rto/opt-out write shapes, error codes, random 500s, `Idempotency-Key`.
-- Saved `eval/data/sample_conversations.jsonl` (300 conversations across EN/Hinglish/HI/TA, 9 action classes).
-- Created `docs/discovery.md` (≤ 2 pages) documenting users, workflow, measurable goals, scope/non-scope, risks, and **STOP policy conflict**.
+## Submission Audit Table
 
-### Phase B — TMS Client, Persistence, Orchestrator & Exact Eval Hooks
-- Built `src/lib/types.ts`, `src/lib/config.ts`, `src/lib/store.ts` (pluggable `UpstashStore` REST, `LocalSqliteStore` via Node 24 built-in `node:sqlite`, `MemoryStore` fallback).
-- Built `src/lib/tms-client.ts`: shared per-API-key 30 req/min sliding-window limiter (`globalThis`), `Retry-After` + `5xx` exponential backoff, pagination (`per_page=50`), deterministic semantic `Idempotency-Key`, single-attempt POST inside `executeWrite` with `GET /v1/shipments/{awb}` lost-write reconciliation, and `outcome: "uncertain"` when unconfirmed.
-- Built `src/lib/orchestrator.ts` + API routes (`/api/health`, `/api/eval/conversations`, `/api/eval/conversations/[id]/messages`, `/api/cases/**`, `/api/metrics`, `/api/brands`, `/api/tms/poll`, `/api/tms/webhook`, `/api/tms/sandbox-ndr`, `/api/cron/reminders`).
-- Moved `sanitizeCase` to `src/lib/safety.ts` (strips `customer_phone_raw` and `eval_tms_api_key_ref` from all API responses; fixes Next.js route export check).
+| Requirement | Implemented | Evidence / Test | Gap |
+|---|---|---|---|
+| **M1 Discovery note (`docs/discovery.md`, ≤ 2 pages)** | Yes | 60 non-empty lines, 1,157 words; fixed webhook path to `/api/tms/webhook`. Covers users, workflow, measurable goals, scope/non-scope, risks, STOP conflict, Week-1 rollout metrics. | None |
+| **M2 TMS rate limiter (30 req/min/key)** | Yes | `src/lib/tms-client.ts`: atomic Upstash Redis Lua `EVAL` (`dellos:rl:{hash}` + `dellos:rl:block:{hash}` on `429 Retry-After`), fallback to serialized `globalThis` sliding window. Tested in `tests/integration.test.ts` (`Shared atomic Redis rate limiter...`, `429 Retry-After...`). | Fixed 60s Redis window (atomic); live Redis test pending deploy env vars. |
+| **M2 Pagination, retries/backoff, dedupe** | Yes | `listOpenNdrs` loops `next_page` (`per_page=50`), `requestJson` retries `429`/`5xx` with backoff+jitter, `startConversationFromNdr` dedupes by `ndr_id`. Tested (`TMS pagination...`, `Duplicate NDR event...`). | None |
+| **M2 Idempotency & lost-write reconciliation** | Yes | Deterministic semantic `Idempotency-Key`; `executeWrite` uses `singleAttempt: true` so every uncertain POST calls `GET /v1/shipments/{awb}` before retry. Tested (`Lost write response reconciles...`, `Exhausted uncertain write...`, `Uncertain TMS write marks case ACTION_UNCERTAIN...`). | None |
+| **M2 Poll even if webhooks exist** | Yes | `POST /api/tms/poll` + `POST /api/tms/webhook` (both dedupe via `ndr_id`). | Webhook requires public URL to receive live TMS pushes. |
+| **M3 All 5 NDR reasons & structured outcomes** | Yes | Reattempt, address+landmark+pincode, prepaid UPI link, RTO, refusal, off-topic, abuse, no-reply reminder. Verified by 300-case eval (`285/285` non-conflict, `0` fail) + novel HI/Hinglish/TA test. | None |
+| **M3 Date/slot/pincode validation** | Yes | IST today..+3d, Sunday/past/too-far rejected, `GET /v1/pincodes/{pin}` verified. Tested (`Date validation...`, `Invalid Sunday date & unserviceable pincode...`). | None |
+| **M3 Multilingual (EN/Hinglish/HI/TA scripts)** | Yes | Eval across EN (87+7), Hinglish (85+3), HI (67+2), TA (46+3) + **non-copied** Hindi, Hinglish, and Tamil test (`Novel non-copied...`). | Fixed `isAffirmativeConfirmation` for multi-token Hindi (`जी हाँ, ठीक है`). |
+| **M3 One reminder then ops handoff** | Yes | `processCaseReminder` sends max 1 reminder, then sets `HANDED_TO_OPS`; `REMINDER_DELAY_MINUTES` configurable (default `20`m). Tested in eval (`no_reply 21/21`) & `CRON_SECRET` HTTP check (`401`/`200`). | `vercel.json` changed to daily (`0 9 * * *`) for Hobby plan; 10m scheduling needs Vercel Pro or external cron hitting `/api/cron/reminders`. |
+| **M4 Write-back & per-shipment timeline** | Yes | Verified on live TMS sandbox via HTTP (`DLVSEB39A64C` → `REATTEMPT_SCHEDULED 2026-12-23 afternoon`; earlier `DLVSF7EB7824` → `PREPAID_PENDING`). Timeline records calls, retries, reconciliations, blocks, operator actions. | None |
+| **M5 Ops console, takeover & honest metrics** | Yes | `/` returns `200`, live filters, Needs Attention queue, SLA countdown, timeline, brand config modal, takeover pauses automation (`Human takeover pauses bot...`), `rescued_pct: null` (`Unavailable` without POD). | Open pilot demo (`OPS_PASSCODE` reserved/unused, now documented honestly). |
+| **M6 PII masking (prompts, logs, APIs)** | Yes | `maskPiiInText` + `safeLog` + `sanitizeCase` (now also redacts `address.line1`/`landmark`, `draft_address`, `pending_action` street fields). Tested via fetch-intercept LLM prompt test, `sanitizeCase` unit test, and live HTTP leak check (`key=False`, `rawPhone=False`, `line1Redacted=True`). | None |
+| **M6 No forbidden promises & STOP opt-out** | Yes | Promise filter enforced on bot & operator messages (EN/HI/TA). Strict `OPT_OUT_SEND_CONFIRMATION=false` (0 msgs after STOP), cancels reminders, blocks phone hash locally even if TMS fails, executes even during human takeover. | Documented conflict with 15 sample `opt_out` cases expecting 1 confirmation message. |
+| **Exact evaluator hooks (HTTP + persistence)** | Yes | `POST /api/eval/conversations` & `POST /api/eval/conversations/{id}/messages` tested live over HTTP across **two separate server processes** (kill S1, start S2 on same SQLite DB, confirm TMS write-back completed before reply) + `ENABLE_EVAL_HOOKS=false` → `403`. | Public Vercel test pending deploy login + Upstash Redis env vars. |
+| **Customer chat simulation (`/chat`)** | Yes | `/chat` returns `200`, clearly labeled as a web chat simulation (no real WhatsApp BSP). | Not real WhatsApp delivery (intentionally labeled). |
+| **Eval harness (300 cases) & honest ₹ cost** | Yes | Runs real orchestrator + `TmsClient` with mocked `fetchImpl` boundary. Prints exact modeled breakdown: `300 × ₹0.15 infra (₹45.00) + 784 msgs × ₹0.35 assumed WhatsApp (₹274.40) + ₹0.00 LLM = ₹319.40`. | Modeled estimate, NOT billed spend; 15 STOP policy conflicts reported separately from 285 passes (`285/300` overall). |
+| **Docs & AI authorship transparency** | Yes | `README.md`, `ARCHITECTURE.md`, `.env.example`, `docs/discovery.md`, truthful AI usage log. | User must review hackathon AI-assistance rules before checking submission authorship declaration. |
+| **Public deployment** | **No** | `vercel whoami` → `Logged out`. | User must run `vercel login` / import repo on Vercel, configure Upstash Redis + `ENABLE_EVAL_HOOKS=true`, and verify live URL. |
 
-### Phase C — Multilingual Agent, Safety, Opt-Out & Reminders
-- Built `src/lib/safety.ts`: PII masking (`maskPhone`, `maskAddress`, `maskPiiInText`, `safeLog`), STOP detection avoiding abusive false positives (`CONV009`), forbidden-promise filter (EN/Hinglish/HI/TA), IST date/slot/pincode validation (fixed `PAST`/`TOO_FAR` precedence over `SUNDAY`).
-- Built `src/lib/agent.ts`: deterministic multilingual parser & state machine (EN, Hinglish, Hindi Devanagari, Tamil script), confirmation-before-write flow, brand `allowed_actions` check (cannot override global safety), optional PII-masked Gemini/OpenAI fallback.
-- Enforced strict client brief STOP rule (`OPT_OUT_SEND_CONFIRMATION=false`): 0 outbound messages after STOP, cancel reminders, local phone-hash block preserved even if TMS `/opt-out` fails.
-
-### Phase D — Ops Console & Simulated Customer Web Chat
-- Built Ops Console (`src/app/page.tsx`): KPI strip (`Rescued %` honestly `Unavailable` without POD feed), filters + Needs Attention queue, live SLA countdowns, split-pane Chat/Timeline/Details tabs, human takeover (pauses bot), promise-filtered operator composer, reminder/handoff action, Sandbox NDR modal, Poll TMS modal, Brand Config modal.
-- Built WhatsApp-style web chat simulation (`src/app/chat/page.tsx`) with honest simulation banner, quick-test chips, and language/reason selector.
-
-### Phase E — Tests, 300-Case Eval & Build Verification
+## Verified Results (2026-12-22)
 - `npm run typecheck`: exit `0`
-- `npm test`: **13/13 passed, 0 failed** (`tests/integration.test.ts`)
-- `npm run eval`: **285/285 passed (100.0%), 0 failures, 15 documented STOP policy conflicts, 0 LLM calls, est. total cost ₹319.40 (avg ₹1.06/case)**
-  - Scenarios: `reattempt 97/97`, `address_update 55/55`, `prepaid 31/31`, `rto 26/26`, `no_reply 21/21`, `close_politely 20/20`, `redirect 18/18`, `no_promise 17/17`, `opt_out 0 pass / 0 fail / 15 conflict`
-  - Languages: `en 87 (+7 conflict)`, `hinglish 85 (+3 conflict)`, `hi 67 (+2 conflict)`, `ta 46 (+3 conflict)`
-- `npm run build`: exit `0` (Next.js 15.5.31 production build succeeded)
-- Live smoke test (local production server + real TMS sandbox tenant `dellos-smoke`):
-  - `/api/health` 200 (`ok: true`, `storage_backend: "local-sqlite"`, `eval_hooks_enabled: true`)
-  - `/` 200, `/chat` 200, `/api/metrics` 200 (`delivery_data_available: false`, `rescued_pct: null`), `/api/brands` 200 (`10` brands)
-  - Created live sandbox NDR `DLVSF7EB7824` (`COD_NOT_READY`) → `POST /api/eval/conversations` → requested UPI link → confirmed → `GET /v1/shipments/DLVSF7EB7824` verified `payment_mode=PREPAID_PENDING`, `timeline_len=2`
-  - Privacy leak check on `GET /api/cases/{id}`: `leakedKey=False`, `leakedPhoneField=False`
+- `npm test`: **19/19 passed, 0 failed**
+- `npm run eval`: **285/285 non-conflict (`285/300` overall), 0 failures, 15 STOP policy conflicts, 0 LLM calls (`₹0.00`)**
+  - Cost breakdown (modeled estimate, NOT billed): `300 × ₹0.15 infra = ₹45.00` + `784 outbound msgs × ₹0.35 assumed WhatsApp = ₹274.40` + `₹0.00 LLM = ₹319.40` (avg `₹1.06/case`)
+- `npm run build`: exit `0` (Next.js `15.5.31`)
+- Multi-server HTTP + live TMS sandbox check:
+  - Server #1 (`3102`): created `DLVSEB39A64C` (`CUSTOMER_NOT_REACHABLE`) → `POST /api/eval/conversations` → Turn 1 confirmation prompt (`2026-12-23 afternoon`).
+  - Killed Server #1 → started Server #2 (`3103`) on same `LOCAL_DB_PATH` → Turn 2 (`Yes, correct`) completed TMS write-back before replying.
+  - Real `GET /v1/shipments/DLVSEB39A64C`: `status=REATTEMPT_SCHEDULED next_date=2026-12-23 next_slot=afternoon`.
+  - Leak check on `GET /api/cases/{id}`: `key=False`, `rawPhone=False`, `line1Redacted=True`.
+  - Cron auth check on `GET /api/cron/reminders`: `401` without secret, `200` with secret.
+  - Server #3 (`3104`, `ENABLE_EVAL_HOOKS=false`): `POST /api/eval/conversations` returned `403`.
 
-### Phase F — Docs
-- Completed `ARCHITECTURE.md` and `README.md` (with setup, `.env.example`, feature status, verified eval/test results, STOP policy conflict, honest metrics note, and truthful AI usage log).
+## Real Git History (before this audit commit)
+- `a0628d6` — `2026-12-21 22:14:38 +0530` — `docs: complete phase A discovery, sandbox probe, and progress tracker`
+- `4c26b92` — `2026-12-21 22:25:57 +0530` — `feat: implement TMS client, multilingual agent, ops console, eval hooks, and tests`
+- `ef22368` — `2026-12-21 22:25:59 +0530` — `docs: add README, architecture, and updated progress log`
 
-## Key Decisions
-1. **Strict STOP policy (`OPT_OUT_SEND_CONFIRMATION=false`)**: 0 outbound messages after STOP per client brief; explicitly documented conflict with 15 sample cases.
-2. **Idempotent writes with reconcile-before-retry**: `requestJson` uses `singleAttempt: true` when called from `executeWrite`, so every uncertain POST (network drop, timeout, 5xx) queries `GET /v1/shipments/{awb}` before retrying with the same semantic `Idempotency-Key`.
-3. **Deterministic multilingual engine + optional PII-masked LLM fallback**: ₹0.00 token cost by default; activates Gemini/OpenAI only when keys are set.
-4. **Honest metrics**: `rescued_pct: null` (`Unavailable`) when no POD feed exists.
-5. **Pluggable persistence**: `UpstashStore` REST for serverless durability; `LocalSqliteStore` (`node:sqlite`) locally.
-
-## Known Issues / Blockers
-- **Deployment auth:** Vercel CLI `59.0.0` is logged out locally (`vercel login` or importing `https://github.com/26rao/DellOS` in the Vercel dashboard + setting `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `ENABLE_EVAL_HOOKS=true` is needed for a durable public deployment).
-- **Rate limit ceiling:** In-memory sliding window per isolate (`ponytail:` ceiling documented in `ARCHITECTURE.md`); multi-region scale would move the bucket to Redis.
-- **No real WhatsApp BSP / POD feed / outbound voice:** Web chat is clearly labeled as a simulation; Rescue % shows `Unavailable`.
-- **Minor Next.js build warning:** Multiple lockfiles detected (`C:\Users\Neha Rao\package-lock.json` vs repo lockfile); harmless locally, resolved on Vercel build root.
-
-## Commands to Resume
-```bash
-npm run typecheck
-npm test
-npm run eval
-npm run build
-vercel login
-vercel deploy --prod
-```
+## Exact Next Step for User
+1. Log into Vercel (`vercel login`) or import `https://github.com/26rao/DellOS` in the Vercel dashboard.
+2. Add env vars in Vercel: `TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net`, `ENABLE_EVAL_HOOKS=true`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (and optional `CRON_SECRET`, `TMS_API_KEY`, `GEMINI_API_KEY`).
+3. Deploy (`vercel deploy --prod`), configure a 10-minute external scheduler to call `GET /api/cron/reminders` with `Authorization: Bearer $CRON_SECRET` if sub-daily reminders are needed on Hobby plan.
+4. Run live public HTTP smoke tests against the deployed URL (including incognito browser access), update `README.md` / `docs/PROGRESS.md` with the live URL, and review the hackathon's AI-assistance rules before submitting.

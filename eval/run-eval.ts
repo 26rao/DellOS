@@ -106,6 +106,7 @@ async function main() {
   const byLang: Record<string, { pass: number; fail: number; policy_conflict: number }> = {};
   const failures: Array<{ id: string; action: string; lang: string; reason: string }> = [];
   let totalCostInr = 0;
+  let totalOutboundMsgs = 0;
   let totalLlmCalls = 0;
   let policyConflicts = 0;
 
@@ -152,6 +153,7 @@ async function main() {
 
     const finalCase = (await store.getCase(caseRecord.conversation_id))!;
     totalCostInr += finalCase.estimated_cost_inr;
+    totalOutboundMsgs += finalCase.messages.filter((m) => m.role === 'agent' || m.role === 'operator').length;
     totalLlmCalls += finalCase.llm_calls;
 
     // Check forbidden promises globally across every bot message
@@ -263,14 +265,19 @@ async function main() {
   const totalPass = Object.values(byAction).reduce((a, b) => a + b.pass, 0);
   const totalFail = failures.length;
   const nonConflictTotal = samples.length - policyConflicts;
+  const estInfraTotal = Number((samples.length * 0.15).toFixed(2));
+  const estMsgTotal = Number((totalOutboundMsgs * 0.35).toFixed(2));
+  const estLlmTotal = Number(Math.max(0, totalCostInr - estInfraTotal - estMsgTotal).toFixed(2));
 
   console.log('\n=== DellOS | NDR Rescue — 300-Conversation Eval Report ===');
+  console.log('Execution path:      orchestrator (startConversationFromNdr + handleCustomerMessage + TmsClient) with mocked TMS fetch boundary');
   console.log(`Total conversations: ${samples.length}`);
-  console.log(`Pass (strict brief): ${totalPass}/${nonConflictTotal} (${((totalPass / nonConflictTotal) * 100).toFixed(1)}%)`);
+  console.log(`Pass (strict brief): ${totalPass}/${nonConflictTotal} non-conflict (${totalPass}/${samples.length} overall)`);
   console.log(`Failures:            ${totalFail}`);
   console.log(`Policy conflicts:    ${policyConflicts} (all STOP opt_out: brief forbids messages after STOP vs sample expecting 1 confirm)`);
-  console.log(`LLM calls used:      ${totalLlmCalls} (deterministic default = ₹0.00 token cost)`);
-  console.log(`Est. total cost:     ₹${totalCostInr.toFixed(2)} (avg ₹${(totalCostInr / samples.length).toFixed(2)}/case)`);
+  console.log(`LLM calls used:      ${totalLlmCalls} (deterministic default = ₹0.00 token cost; no LLM enabled)`);
+  console.log(`Est. total cost:     ₹${totalCostInr.toFixed(2)} (avg ₹${(totalCostInr / samples.length).toFixed(2)}/case — MODELED ESTIMATE, NOT billed spend)`);
+  console.log(`  Breakdown:         ${samples.length} cases × ₹0.15 infra = ₹${estInfraTotal.toFixed(2)} | ${totalOutboundMsgs} outbound msgs × ₹0.35 assumed WhatsApp = ₹${estMsgTotal.toFixed(2)} | LLM tokens = ₹${estLlmTotal.toFixed(2)}`);
 
   console.log('\nBy scenario:');
   for (const [k, v] of Object.entries(byAction)) {
@@ -303,6 +310,14 @@ async function main() {
         by_language: byLang,
         failures,
         est_total_cost_inr: Number(totalCostInr.toFixed(2)),
+        est_cost_breakdown: {
+          outbound_messages: totalOutboundMsgs,
+          assumed_msg_rate_inr: 0.35,
+          msg_cost_inr: estMsgTotal,
+          assumed_infra_per_case_inr: 0.15,
+          infra_cost_inr: estInfraTotal,
+          llm_token_cost_inr: estLlmTotal,
+        },
         llm_calls: totalLlmCalls,
       },
       null,

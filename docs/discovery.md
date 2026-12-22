@@ -20,7 +20,7 @@ About **18%** of Dellivery's COD shipments fail on the first delivery attempt ac
 **Today:** Courier marks attempt failed → NDR logged in TMS → exported to spreadsheet → desk manually dials customer hours later → ~65% unreached or past cutoff → manual TMS edit → courier penalties on retries or brand churn from 31% RTO.
 
 **Pilot ("DellOS | NDR Rescue"):**
-1. **Ingest:** Poll TMS `GET /v1/ndr?status=open&per_page=50` (and optionally accept `POST /api/webhooks/tms` `ndr.created`), deduplicating by `ndr_id` and polling continuously because webhooks drop events.
+1. **Ingest:** Poll TMS `GET /v1/ndr?status=open&per_page=50` (and optionally accept `POST /api/tms/webhook` `ndr.created`), deduplicating by `ndr_id` and polling continuously because webhooks drop events.
 2. **Engage:** Immediately open a tailored chat for the NDR `reason_code` (`CUSTOMER_NOT_REACHABLE`, `FUTURE_DELIVERY_REQUESTED`, `ADDRESS_ISSUE`, `COD_NOT_READY`, `CUSTOMER_REFUSED`) in the customer's preferred/detected language.
 3. **Validate & Confirm:** Validate re-attempt dates (**today to +3 days IST, no Sundays**), slots (**morning / afternoon / evening**), and pincode serviceability (`GET /v1/pincodes/{pincode}`) against TMS rules. Confirm the structured outcome with the customer before writing back.
 4. **Act safely:** Write back via idempotent TMS endpoints (`reattempt`, `address`, `payment-mode`, `rto`, `opt-out`) with a deterministic `Idempotency-Key`, shared 30 req/min/key limiter, retry/backoff, and lost-write reconciliation (`GET /v1/shipments/{awb}`).

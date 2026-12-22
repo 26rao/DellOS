@@ -159,7 +159,7 @@ function isAffirmativeConfirmation(text: string): boolean {
   const t = text.trim().toLowerCase();
   if (isNegativeConfirmation(text)) return false;
   return (
-    /^(yes|yeah|yep|yup|correct|confirm|confirmed|ok|okay|sure|proceed|go ahead|looks good|right|agreed|haan|han|ha|sahi|theek|thik|bilkul|ji|ji haan|haan sahi hai|theek hai|thik hai|kar do|kardo|हाँ|हां|जी|सही|ठीक|पक्का|ஆம்|சரி|ஆமா|உறுதி)([,!.\s।]+(correct|sahi|hai|theek|thik|please|confirm|जी|सही|है|ठीक|சரி|ஆமாம்))*[!.,।\s]*$/i.test(
+    /^(yes|yeah|yep|yup|correct|confirm|confirmed|ok|okay|sure|proceed|go ahead|looks good|right|agreed|haan|han|ha|sahi|theek|thik|bilkul|ji|ji haan|haan sahi hai|theek hai|thik hai|kar do|kardo|हाँ|हां|जी|सही|ठीक|पक्का|ஆம்|சரி|ஆமா|ஆமாம்|உறுதி)([,!.\s।]+(yes|correct|confirm|please|ok|okay|sure|haan|han|sahi|hai|theek|thik|bilkul|जी|हाँ|हां|सही|है|ठीक|पक्का|ஆம்|சரி|ஆமா|ஆமாம்|உறுதி))*[!.,।\s]*$/i.test(
       t,
     )
   );

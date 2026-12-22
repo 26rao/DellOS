@@ -36,6 +36,12 @@ export interface TmsWriteResult {
   http_status?: number;
 }
 
+export interface SharedRateLimiterConfig {
+  url: string;
+  token: string;
+  fetchImpl?: typeof fetch;
+}
+
 export interface TmsClientOptions {
   baseUrl?: string;
   apiKey: string;
@@ -45,7 +51,27 @@ export interface TmsClientOptions {
   timeoutMs?: number;
   rateLimitPerMinute?: number;
   disableWaitForTests?: boolean;
+  sharedRateLimiter?: SharedRateLimiterConfig | null;
 }
+
+// Atomic fixed-window 60s counter + shared Retry-After block check on Redis (zero external deps).
+// Returns {1, 0} when a slot is granted, or {0, waitMs} when callers must back off.
+const REDIS_RATE_LIMIT_LUA = `
+local blockTtl = redis.call('PTTL', KEYS[2])
+if blockTtl and blockTtl > 0 then
+  return {0, blockTtl}
+end
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+if count > tonumber(ARGV[1]) then
+  local ttl = redis.call('PTTL', KEYS[1])
+  if not ttl or ttl < 50 then ttl = 250 end
+  return {0, ttl}
+end
+return {1, 0}
+`;
 
 interface BucketState {
   timestamps: number[];
@@ -88,6 +114,7 @@ export class TmsClient {
   private readonly timeoutMs: number;
   private readonly rateLimitPerMinute: number;
   private readonly disableWait: boolean;
+  private readonly sharedLimiter: SharedRateLimiterConfig | null;
 
   constructor(opts: TmsClientOptions) {
     const cfg = getAppConfig();
@@ -100,6 +127,30 @@ export class TmsClient {
     this.timeoutMs = opts.timeoutMs ?? 8000;
     this.rateLimitPerMinute = opts.rateLimitPerMinute ?? 30;
     this.disableWait = opts.disableWaitForTests ?? false;
+    this.sharedLimiter =
+      opts.sharedRateLimiter !== undefined
+        ? opts.sharedRateLimiter
+        : cfg.upstashUrl && cfg.upstashToken
+          ? { url: cfg.upstashUrl.replace(/\/+$/, ''), token: cfg.upstashToken }
+          : null;
+  }
+
+  private async redisCmd<T>(args: Array<string | number>): Promise<T> {
+    if (!this.sharedLimiter) throw new Error('Shared rate limiter not configured');
+    const fn = this.sharedLimiter.fetchImpl || fetch;
+    const res = await fn(this.sharedLimiter.url.replace(/\/+$/, ''), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.sharedLimiter.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(args),
+      cache: 'no-store',
+    });
+    if (!res.ok) throw new Error(`Redis rate limiter HTTP ${res.status}`);
+    const body = (await res.json()) as { result: T; error?: string };
+    if (body.error) throw new Error(`Redis rate limiter error: ${body.error}`);
+    return body.result;
   }
 
   private getBucket(): BucketState {
@@ -113,11 +164,41 @@ export class TmsClient {
   }
 
   /**
-   * Shared per-API-key sliding-window rate limiter (30 requests / 60s).
-   * Serializes slot acquisition so concurrent requests never burst past the limit.
+   * Shared per-API-key rate limiter (30 requests / 60s).
+   * Uses atomic Upstash Redis Lua EVAL across serverless instances when configured;
+   * falls back to a serialized in-memory sliding window on single-process hosts.
    */
   private async acquireRateSlot(): Promise<void> {
     if (this.disableWait) return;
+    if (this.sharedLimiter) {
+      const rlKey = `dellos:rl:${this.keyHash}`;
+      const blockKey = `dellos:rl:block:${this.keyHash}`;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        try {
+          const result = await this.redisCmd<[number, number]>([
+            'EVAL',
+            REDIS_RATE_LIMIT_LUA,
+            2,
+            rlKey,
+            blockKey,
+            this.rateLimitPerMinute,
+            60_000,
+          ]);
+          const allowed = Number(result?.[0] ?? 1) === 1;
+          if (allowed) return;
+          const waitMs = Math.min(10_000, Math.max(50, Number(result?.[1] ?? 250)));
+          safeLog('info', 'tms.shared_rate_limit_wait', { keyHash: this.keyHash, waitMs });
+          await sleep(waitMs);
+        } catch (err) {
+          // If Redis is transiently unreachable, degrade to local sliding window rather than stalling forever.
+          safeLog('warn', 'tms.shared_rate_limit_fallback', {
+            keyHash: this.keyHash,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          break;
+        }
+      }
+    }
     const bucket = this.getBucket();
     const run = bucket.queue.then(async () => {
       while (true) {
@@ -141,9 +222,16 @@ export class TmsClient {
     await run;
   }
 
-  private noteRetryAfter(retryAfterMs: number) {
+  private async noteRetryAfter(retryAfterMs: number) {
     const bucket = this.getBucket();
     bucket.blockedUntilMs = Math.max(bucket.blockedUntilMs, Date.now() + retryAfterMs);
+    if (this.sharedLimiter && retryAfterMs > 0) {
+      try {
+        await this.redisCmd(['SET', `dellos:rl:block:${this.keyHash}`, '1', 'PX', Math.ceil(retryAfterMs)]);
+      } catch {
+        // Local block remains set above.
+      }
+    }
   }
 
   private parseRetryAfterMs(headerVal: string | null): number | undefined {
@@ -203,7 +291,7 @@ export class TmsClient {
 
         if (res.status === 429) {
           const wait = retryAfterMs ?? Math.min(8000, this.baseBackoffMs * 2 ** (attempt - 1));
-          if (!this.disableWait) this.noteRetryAfter(wait);
+          if (!this.disableWait) await this.noteRetryAfter(wait);
           lastErr = new TmsApiError(msg, 429, { code: errObj?.code || 'RATE_LIMITED', retryAfterMs: wait, body: parsed });
           safeLog('warn', 'tms.http_429', { path, attempt, waitMs: wait, keyHash: this.keyHash });
           if (attempt < maxAttempts) {

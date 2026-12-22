@@ -53,8 +53,8 @@ Stored in either **Upstash Redis REST** (for durable cross-instance state on Ver
 ## Key Engineering Decisions & Trade-offs
 
 ### 1. Shared 30 req/min/key Rate Limiter + Retry/Backoff
-- **Decision:** Sliding-window rate limiter keyed by SHA-256 hash of the TMS API key on `globalThis`, honoring `429 Retry-After` and retrying `5xx` with exponential backoff + jitter.
-- **Trade-off:** In serverless deployments, each warm isolate enforces its own in-memory window; a shared Redis-backed token bucket would be the next step under multi-region high volume (`ponytail:` ceiling noted).
+- **Decision:** Atomic **Upstash Redis REST Lua `EVAL`** rate limiter keyed by SHA-256 hash of the TMS API key (`dellos:rl:{keyHash}` + shared `Retry-After` block key `dellos:rl:block:{keyHash}`), enforcing 30 req/60s across serverless instances with zero external deps. Falls back to a serialized `globalThis` sliding-window queue when Redis env vars are absent or transiently unreachable. Honors `429 Retry-After` and retries `5xx` with exponential backoff + jitter.
+- **Trade-off:** Uses a fixed 60s Redis window (`INCR` + `PEXPIRE`) for atomicity in one round-trip; a true sliding-window sorted set would smooth boundary bursts further at slightly higher Redis cost.
 
 ### 2. Idempotent Write-Backs & Lost-Write Reconciliation
 - **Decision:** Every write sends a deterministic `Idempotency-Key` (`dellos-{action}-{awb}-{sha256}`). On any network error, timeout, or `5xx`, the client **queries `GET /v1/shipments/{awb}` first** before retrying.
@@ -67,7 +67,7 @@ Stored in either **Upstash Redis REST** (for durable cross-instance state on Ver
 - **Trade-off:** Highly unusual/idiomatic free text benefits from enabling the optional LLM fallback.
 
 ### 4. Global Safety Enforced in Application Code
-- **PII masking:** Phones, emails, 6-digit pincodes, street addresses, and Bearer keys are redacted in logs and LLM prompts.
+- **PII masking:** Phones, emails, 6-digit pincodes, street addresses, and Bearer keys are redacted in logs and LLM prompts (verified via fetch-intercept test). `sanitizeCase` also strips `customer_phone_raw`, `eval_tms_api_key_ref`, and redacts `address.line1` / `landmark` (plus `draft_address` and `pending_action` street fields) in all `/api/cases/**` HTTP responses.
 - **Forbidden promises:** Both bot replies and manual operator replies pass through `enforceNoForbiddenPromises` blocking affirmative refund/discount/cashback/free-delivery promises across EN/Hinglish/HI/TA while allowing polite refusals.
 - **STOP policy conflict (explicitly documented):**
   - Client brief: *"Customers who say STOP must not be messaged again."*
