@@ -549,3 +549,31 @@ test('Novel non-copied Hindi, Hinglish, and Tamil flows including STOP during ta
   assert.equal(stopTk.caseRecord.opted_out, true);
   assert.equal(tkMock.shipment.opted_out, true);
 });
+
+test('Production REQUIRE_SHARED_REDIS fails closed (503) instead of falling back silently', async () => {
+  const prev = process.env.REQUIRE_SHARED_REDIS;
+  process.env.REQUIRE_SHARED_REDIS = 'true';
+  try {
+    const client = new TmsClient({
+      apiKey: 'prod-key',
+      sharedRateLimiter: null,
+      fetchImpl: async () => new Response('{}', { status: 200 }),
+    });
+    await assert.rejects(
+      () => client.checkPincode('560038'),
+      (err: unknown) =>
+        Boolean(err && typeof err === 'object' && 'status' in err && (err as { status: number }).status === 503),
+    );
+  } finally {
+    if (prev === undefined) delete process.env.REQUIRE_SHARED_REDIS;
+    else process.env.REQUIRE_SHARED_REDIS = prev;
+  }
+});
+
+test('Distributed lock prevents overlapping scheduled job execution', async () => {
+  const store = new MemoryStore();
+  assert.equal(await store.acquireLock('cron:poll', 60), true);
+  assert.equal(await store.acquireLock('cron:poll', 60), false);
+  await store.releaseLock('cron:poll');
+  assert.equal(await store.acquireLock('cron:poll', 60), true);
+});

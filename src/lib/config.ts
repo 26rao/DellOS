@@ -31,12 +31,13 @@ export function getAppConfig() {
     openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
     webhookSecret: process.env.WEBHOOK_SECRET || '',
     cronSecret: process.env.CRON_SECRET || '',
-    opsPasscode: process.env.OPS_PASSCODE || '',
     estWhatsappMsgCostInr,
     estInfraPerCaseInr,
     upstashUrl: process.env.UPSTASH_REDIS_REST_URL || '',
     upstashToken: process.env.UPSTASH_REDIS_REST_TOKEN || '',
     localDbPath: process.env.LOCAL_DB_PATH || '',
+    isVercelProd: process.env.VERCEL === '1',
+    requireSharedRedis: (process.env.REQUIRE_SHARED_REDIS || (process.env.VERCEL === '1' ? 'true' : 'false')).toLowerCase() === 'true',
   };
 }
 

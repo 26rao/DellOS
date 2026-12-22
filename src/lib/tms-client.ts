@@ -165,11 +165,20 @@ export class TmsClient {
 
   /**
    * Shared per-API-key rate limiter (30 requests / 60s).
-   * Uses atomic Upstash Redis Lua EVAL across serverless instances when configured;
-   * falls back to a serialized in-memory sliding window on single-process hosts.
+   * Uses atomic Upstash Redis Lua EVAL across serverless instances when configured.
+   * When REQUIRE_SHARED_REDIS=true (auto-true on Vercel), FAILS CLOSED (HTTP 503)
+   * instead of silently falling back to an unsafe per-instance memory limiter.
    */
   private async acquireRateSlot(): Promise<void> {
     if (this.disableWait) return;
+    const requireShared = getAppConfig().requireSharedRedis;
+    if (!this.sharedLimiter && requireShared) {
+      throw new TmsApiError(
+        'Shared Redis rate limiter is required in production (UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN missing).',
+        503,
+        { code: 'RATE_LIMITER_UNAVAILABLE' },
+      );
+    }
     if (this.sharedLimiter) {
       const rlKey = `dellos:rl:${this.keyHash}`;
       const blockKey = `dellos:rl:block:${this.keyHash}`;
@@ -190,13 +199,24 @@ export class TmsClient {
           safeLog('info', 'tms.shared_rate_limit_wait', { keyHash: this.keyHash, waitMs });
           await sleep(waitMs);
         } catch (err) {
-          // If Redis is transiently unreachable, degrade to local sliding window rather than stalling forever.
-          safeLog('warn', 'tms.shared_rate_limit_fallback', {
-            keyHash: this.keyHash,
-            error: err instanceof Error ? err.message : String(err),
-          });
+          const msg = err instanceof Error ? err.message : String(err);
+          if (requireShared) {
+            safeLog('error', 'tms.shared_rate_limit_unavailable', { keyHash: this.keyHash, error: msg });
+            throw new TmsApiError(
+              `Shared Redis rate limiter unavailable: ${msg}`,
+              503,
+              { code: 'RATE_LIMITER_UNAVAILABLE' },
+            );
+          }
+          // Local dev fallback only when REQUIRE_SHARED_REDIS is false.
+          safeLog('warn', 'tms.shared_rate_limit_fallback', { keyHash: this.keyHash, error: msg });
           break;
         }
+      }
+      if (requireShared) {
+        throw new TmsApiError('Shared Redis rate limiter exhausted wait attempts.', 429, {
+          code: 'RATE_LIMITED',
+        });
       }
     }
     const bucket = this.getBucket();

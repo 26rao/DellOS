@@ -7,15 +7,29 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   const cfg = getAppConfig();
   const store = getStore();
-  return NextResponse.json({
-    ok: true,
-    service: 'dellos-ndr-rescue',
-    storage_backend: store.backend,
-    eval_hooks_enabled: cfg.enableEvalHooks,
-    tms_configured: Boolean(cfg.tmsApiKey),
-    opt_out_send_confirmation: cfg.optOutSendConfirmation,
-    reminder_delay_minutes: cfg.reminderDelayMinutes,
-    llm_fallback_configured: Boolean(cfg.geminiApiKey || cfg.openaiApiKey),
-    at: new Date().toISOString(),
-  });
+  const storageOk = await store.ping();
+  const sharedRedisConfigured = Boolean(cfg.upstashUrl && cfg.upstashToken);
+  const limiterMode = sharedRedisConfigured ? 'upstash-redis' : 'local-memory';
+  const healthy = storageOk && (!cfg.requireSharedRedis || sharedRedisConfigured);
+
+  return NextResponse.json(
+    {
+      ok: healthy,
+      service: 'dellos-ndr-rescue',
+      storage_backend: store.backend,
+      storage_reachable: storageOk,
+      redis_rate_limiter: limiterMode,
+      require_shared_redis: cfg.requireSharedRedis,
+      eval_hooks_enabled: cfg.enableEvalHooks,
+      tms_poll_configured: Boolean(cfg.tmsApiKey),
+      cron_secret_configured: Boolean(cfg.cronSecret),
+      webhook_secret_configured: Boolean(cfg.webhookSecret),
+      opt_out_send_confirmation: cfg.optOutSendConfirmation,
+      reminder_delay_minutes: cfg.reminderDelayMinutes,
+      ops_handoff_delay_minutes: cfg.opsHandoffDelayMinutes,
+      llm_fallback_configured: Boolean(cfg.geminiApiKey || cfg.openaiApiKey),
+      at: new Date().toISOString(),
+    },
+    { status: healthy ? 200 : 503 },
+  );
 }

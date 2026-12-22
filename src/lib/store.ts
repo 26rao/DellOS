@@ -19,6 +19,9 @@ export interface DataStore {
   markOptedOutPhone(phoneMaskedOrHash: string): Promise<void>;
   isEventProcessed(eventKey: string): Promise<boolean>;
   markEventProcessed(eventKey: string): Promise<void>;
+  acquireLock(name: string, ttlSeconds: number): Promise<boolean>;
+  releaseLock(name: string): Promise<void>;
+  ping(): Promise<boolean>;
 }
 
 // --- Upstash Redis REST adapter (zero-dependency, safe across Vercel serverless instances) ---
@@ -135,6 +138,24 @@ class UpstashStore implements DataStore {
 
   async markEventProcessed(eventKey: string): Promise<void> {
     await this.cmd(['SADD', 'dellos:events', eventKey]);
+  }
+
+  async acquireLock(name: string, ttlSeconds: number): Promise<boolean> {
+    const res = await this.cmd<string | null>(['SET', `dellos:lock:${name}`, '1', 'NX', 'EX', Math.max(1, Math.ceil(ttlSeconds))]);
+    return res === 'OK';
+  }
+
+  async releaseLock(name: string): Promise<void> {
+    await this.cmd(['DEL', `dellos:lock:${name}`]);
+  }
+
+  async ping(): Promise<boolean> {
+    try {
+      const res = await this.cmd<string>(['PING']);
+      return res === 'PONG';
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -281,6 +302,24 @@ class LocalSqliteStore implements DataStore {
       .prepare('INSERT OR IGNORE INTO processed_events (event_key, created_at) VALUES (?, ?)')
       .run(eventKey, new Date().toISOString());
   }
+
+  private locks = new Map<string, number>();
+
+  async acquireLock(name: string, ttlSeconds: number): Promise<boolean> {
+    const now = Date.now();
+    const exp = this.locks.get(name) ?? 0;
+    if (exp > now) return false;
+    this.locks.set(name, now + ttlSeconds * 1000);
+    return true;
+  }
+
+  async releaseLock(name: string): Promise<void> {
+    this.locks.delete(name);
+  }
+
+  async ping(): Promise<boolean> {
+    return true;
+  }
 }
 
 // --- In-memory fallback (for read-only serverless without Redis; clearly flagged on /api/health) ---
@@ -345,6 +384,20 @@ export class MemoryStore implements DataStore {
   }
   async markEventProcessed(eventKey: string) {
     this.events.add(eventKey);
+  }
+  private locks = new Map<string, number>();
+  async acquireLock(name: string, ttlSeconds: number): Promise<boolean> {
+    const now = Date.now();
+    const exp = this.locks.get(name) ?? 0;
+    if (exp > now) return false;
+    this.locks.set(name, now + ttlSeconds * 1000);
+    return true;
+  }
+  async releaseLock(name: string): Promise<void> {
+    this.locks.delete(name);
+  }
+  async ping(): Promise<boolean> {
+    return true;
   }
 }
 

@@ -9,6 +9,9 @@ export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   const cfg = getAppConfig();
+  if (cfg.isVercelProd && !cfg.webhookSecret) {
+    return NextResponse.json({ error: 'WEBHOOK_SECRET is required in production.' }, { status: 503 });
+  }
   if (cfg.webhookSecret) {
     const provided = req.headers.get('x-webhook-secret') || '';
     if (provided !== cfg.webhookSecret) {
