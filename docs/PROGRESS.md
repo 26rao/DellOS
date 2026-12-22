@@ -1,6 +1,6 @@
 # DellOS | NDR Rescue — Progress Log & Submission Audit
 
-Last updated: 2026-12-22 (Delivery exceptions UI/UX redesign)
+Last updated: 2026-12-22 (Senior FDE review pass — safe rescheduling, case clarity, honest labels)
 
 ## Current Status
 - **UI/UX redesign (`src/app/page.tsx`, `src/app/chat/page.tsx`):** Completed using Delhivery One / Shiprocket layout references (original DellOS styling, zero copied branding/business rules). Zero backend/business/eval-hook changes.
@@ -54,6 +54,26 @@ Last updated: 2026-12-22 (Delivery exceptions UI/UX redesign)
 
 - `c3a7628` — `2026-12-22 18:55:30 +0530` — `fix: harden Redis rate limit, PII redaction, Hindi confirm, Hobby cron, and submission audit`
 - `1d706ce` — `2026-12-22 19:09:52 +0530` — `fix: fail closed without Redis in prod, add locked poll cron, secure webhooks/crons`
+
+- `ad82e85` — `2026-12-22 20:25:16 +0530` — `feat(ui): redesign Delivery exceptions ops workspace and simulated customer chat`
+
+## Senior FDE Review Pass (2026-12-22)
+- **Confirmed bugs fixed:**
+  1. **Repeat reschedule double-booking / overwrite risk:** `decideAgentTurn` + `orchestrator.ts` now check `c.tms_next_attempt`. Same-slot repeats verify live `GET /v1/shipments/{awb}` and retain the existing booking (`REATTEMPT_DUPLICATE_PREVENTED`, 0 duplicate `POST`s). Different-slot requests or mismatched TMS states escalate to `NEEDS_ATTENTION` (`REATTEMPT_CHANGE_REQUESTED` / `REATTEMPT_STATE_MISMATCH`) without overwriting.
+  2. **Customer-facing `"TMS"` jargon:** Removed `"TMS"` from all EN/Hinglish/HI/TA customer messages in `src/lib/agent.ts`; kept technical details in Ops Console only.
+  3. **Misleading `"% reached"` label:** Updated Contacted KPI sub-label to `"% have ≥1 simulated outbound message"`.
+  4. **Case clarity panel:** Added explicit 6-item summary (`Failure reason`, `Customer confirmed?`, `Customer request`, `Rule validation`, `TMS action status`, `Next action`) and human-readable timeline labels in `src/app/page.tsx`.
+- **Verified results:**
+  - `npm run typecheck`: exit `0`
+  - `npm test`: **22/22 passed, 0 failed**
+  - `npm run eval`: **285/285 non-conflict (`285/300` overall), 0 failures, 15 STOP policy conflicts, 0 LLM calls (`₹0.00`), modeled cost `₹319.40` (avg `₹1.06/case`)**
+  - `npm run build`: exit `0` (Next.js `15.5.31`)
+  - Live HTTP repeat-reschedule test against real TMS sandbox (`DLVSBE7D8ADA`): EN confirm evening → TA same-slot repeat → different-slot morning request → `GET /v1/shipments/DLVSBE7D8ADA` showed `status=REATTEMPT_SCHEDULED`, `slot=evening`, `date=2026-12-23`, `tms_timeline_total=2`, **`tms_reattempt_events=1`**; `dup_prevented=True`, `change_held=True`, zero `"TMS"` in customer replies.
+- **Unverified / manual setup still needed:**
+  - Live Upstash Redis connection, env vars (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `CRON_SECRET`, `WEBHOOK_SECRET`, `ENABLE_EVAL_HOOKS=true`, optional `TMS_API_KEY`), and two Upstash QStash `*/10 * * * *` schedules (`/api/cron/poll`, `/api/cron/reminders`).
+  - Public deployed URL incognito & end-to-end eval hook verification (no Vercel/Upstash access performed).
+  - Visual desktop/mobile browser QA (Chrome DevTools remote debugging unavailable locally).
+  - Ops Console mutation routes (`PATCH /api/brands`, `PATCH /api/cases/[id]`, `POST /api/cases/[id]/reminder`, `POST /api/tms/sandbox-ndr`) remain open for the pilot demo (documented trade-off; exact eval hooks remain accessible without login).
 
 ## UI Redesign Verification (2026-12-22)
 - `npm run typecheck`: exit `0`

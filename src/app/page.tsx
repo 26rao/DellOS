@@ -108,10 +108,77 @@ function getLatestCustomerMessage(c: SafeCase) {
   return null;
 }
 
+const EVENT_LABELS: Record<string, string> = {
+  NDR_RECEIVED: 'Delivery exception received',
+  OUTREACH_SENT: 'Opening message sent (simulated)',
+  OUTREACH_BLOCKED_OPT_OUT: 'Opening message blocked (STOP)',
+  CUSTOMER_REPLIED: 'Customer replied',
+  PINCODE_CHECKED: 'Pincode checked with TMS',
+  PINCODE_CHECK_LOCAL_ONLY: 'Pincode format checked (no live TMS key)',
+  PINCODE_CHECK_FAILED: 'Pincode lookup failed',
+  CONFIRMATION_REQUESTED: 'Asked customer to confirm',
+  WRITE_BLOCKED_VALIDATION: 'Action blocked by validation rule',
+  TMS_WRITE_CONFIRMED: 'TMS action confirmed',
+  TMS_WRITE_RECONCILED_CONFIRMED: 'TMS action confirmed (recovered after lost response)',
+  TMS_WRITE_REJECTED: 'TMS rejected action',
+  TMS_WRITE_UNCERTAIN: 'TMS write outcome uncertain',
+  TMS_WRITE_SKIPPED_NO_KEY: 'TMS write skipped (no API key)',
+  REATTEMPT_DUPLICATE_PREVENTED: 'Duplicate reschedule prevented (booking verified)',
+  REATTEMPT_DUPLICATE_PREVENTED_UNVERIFIED: 'Duplicate reschedule blocked (verify in TMS)',
+  REATTEMPT_CHANGE_REQUESTED: 'Reschedule change held for ops',
+  REATTEMPT_STATE_MISMATCH: 'Live TMS booking differs from prior record',
+  BOOKING_VERIFY_FAILED: 'Could not verify existing booking in TMS',
+  OPT_OUT_ENFORCED: 'STOP opt-out saved locally',
+  STOP_NO_REPLY_POLICY: 'No reply sent after STOP (strict policy)',
+  MESSAGE_BLOCKED_AFTER_STOP: 'Blocked message after STOP',
+  TMS_OPT_OUT_CONFIRMED: 'TMS opt-out confirmed',
+  TMS_OPT_OUT_FAILED_LOCAL_KEPT: 'TMS opt-out failed (local block retained)',
+  FORBIDDEN_PROMISE_AVOIDED: 'Blocked refund/discount/free promise',
+  OFF_TOPIC_REDIRECT: 'Redirected off-topic message',
+  CLOSED_POLITELY: 'Closed politely without TMS change',
+  REMINDER_SENT: 'Single reminder sent (1/1)',
+  HANDED_TO_OPS: 'Handed off to ops desk',
+  HUMAN_TAKEOVER: 'Human takeover started (bot paused)',
+  AUTOMATION_RESUMED: 'Automation resumed',
+  AUTOMATION_PAUSED: 'Bot reply paused (human takeover)',
+  OPERATOR_MSG_SENT: 'Manual operator reply sent',
+  OPERATOR_MSG_FILTERED: 'Operator message blocked by promise guard',
+  NEEDS_ATTENTION: 'Flagged for ops attention',
+};
+
+function deriveConfirmationLabel(c: SafeCase): { label: string; tone: 'ok' | 'warn' | 'muted' } {
+  if (c.tms_action_confirmed || c.last_write_outcome?.status === 'confirmed') {
+    return { label: 'Yes — confirmed', tone: 'ok' };
+  }
+  if (c.pending_action) {
+    return { label: 'Pending customer confirmation', tone: 'warn' };
+  }
+  if (c.status === 'ACTION_UNCERTAIN') {
+    return { label: 'Yes — write outcome uncertain', tone: 'warn' };
+  }
+  return { label: 'Not confirmed yet', tone: 'muted' };
+}
+
+function deriveValidationSummary(c: SafeCase): { label: string; tone: 'ok' | 'warn' | 'muted' } {
+  const blocked = c.timeline.find((e) => e.event === 'WRITE_BLOCKED_VALIDATION');
+  const pinBad = c.timeline.find((e) => e.event === 'PINCODE_CHECKED' && e.status === 'warn');
+  const dupVerified = c.timeline.find((e) => e.event === 'REATTEMPT_DUPLICATE_PREVENTED');
+  if (dupVerified) return { label: 'Verified existing booking retained', tone: 'ok' };
+  if (blocked) return { label: blocked.detail, tone: 'warn' };
+  if (pinBad) return { label: 'Pincode failed serviceability check', tone: 'warn' };
+  if (c.tms_action_confirmed) return { label: 'Passed date/slot/pincode rules', tone: 'ok' };
+  if (c.timeline.some((e) => e.event === 'PINCODE_CHECKED' && e.status === 'ok')) {
+    return { label: 'Pincode verified serviceable', tone: 'ok' };
+  }
+  return { label: 'No rule checks run yet', tone: 'muted' };
+}
+
 function getTmsStatusSummary(c: SafeCase): { label: string; tone: 'ok' | 'warn' | 'err' | 'muted' } {
   const o = c.last_write_outcome;
+  const dupVerified = c.timeline.some((e) => e.event === 'REATTEMPT_DUPLICATE_PREVENTED');
   if (!o) return { label: 'No TMS update sent yet', tone: 'muted' };
   if (o.status === 'confirmed') {
+    if (dupVerified) return { label: `Existing booking retained (${o.action}, verified)`, tone: 'ok' };
     return {
       label: o.reconciled ? `Confirmed (${o.action}, recovered after lost response)` : `Confirmed (${o.action})`,
       tone: 'ok',
@@ -665,10 +732,10 @@ export default function DeliveryExceptionsPage() {
               }
               meta={
                 metrics && metrics.contacted_pct !== null
-                  ? `${metrics.contacted_pct}% reached`
+                  ? `${metrics.contacted_pct}% have ≥1 simulated outbound message`
                   : 'No cases in queue'
               }
-              definition="Cases with at least one outbound agent or operator message."
+              definition="Cases with at least one simulated outbound agent or operator message (not verified WhatsApp delivery)."
               icon={<Send className="h-4 w-4 text-slate-500" />}
             />
             <KpiCard
@@ -1082,20 +1149,40 @@ export default function DeliveryExceptionsPage() {
               </Link>
             </div>
 
-            {/* Key Facts Summary */}
+            {/* 6-Item Case Clarity Summary */}
             {(() => {
               const tms = getTmsStatusSummary(selected);
+              const confirm = deriveConfirmationLabel(selected);
+              const validation = deriveValidationSummary(selected);
               const lastCustomer = getLatestCustomerMessage(selected);
               return (
                 <div className="grid grid-cols-1 gap-2 border-b border-slate-100 px-5 py-3 text-xs sm:grid-cols-2">
                   <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Failure reason</div>
+                    <div className="mt-0.5 font-medium text-slate-900">
+                      {REASON_LABELS[selected.reason_code] || selected.reason_code}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Customer confirmed?</div>
+                    <div className={`mt-0.5 font-medium ${confirm.tone === 'ok' ? 'text-emerald-800' : confirm.tone === 'warn' ? 'text-amber-800' : 'text-slate-600'}`}>
+                      {confirm.label}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
                     <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Customer request</div>
-                    <div className="mt-1 text-slate-800">
+                    <div className="mt-0.5 text-slate-800">
                       {selected.pending_action?.summary_text
-                        ? `Pending confirmation: ${selected.pending_action.summary_text}`
+                        ? `Pending: ${selected.pending_action.summary_text}`
                         : lastCustomer
                           ? `“${lastCustomer.text}”`
                           : 'No reply yet'}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Rule validation</div>
+                    <div className={`mt-0.5 font-medium ${validation.tone === 'ok' ? 'text-emerald-800' : validation.tone === 'warn' ? 'text-amber-800' : 'text-slate-600'}`}>
+                      {validation.label}
                     </div>
                   </div>
                   <div
@@ -1110,7 +1197,11 @@ export default function DeliveryExceptionsPage() {
                     }`}
                   >
                     <div className="text-[10px] font-semibold uppercase tracking-wide opacity-75">TMS action status</div>
-                    <div className="mt-1 font-medium">{tms.label}</div>
+                    <div className="mt-0.5 font-medium">{tms.label}</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Next action</div>
+                    <div className="mt-0.5 text-slate-800">{selected.next_recommended_action || '—'}</div>
                   </div>
                 </div>
               );
@@ -1235,7 +1326,9 @@ export default function DeliveryExceptionsPage() {
                             <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium uppercase text-slate-600 ring-1 ring-slate-200">
                               {ev.source}
                             </span>
-                            <code className="font-mono text-[11px] font-semibold text-slate-900">{ev.event}</code>
+                            <span className="text-[11px] font-semibold text-slate-900">
+                              {EVENT_LABELS[ev.event] || ev.event}
+                            </span>
                           </div>
                           <span className="text-[10px] text-slate-400">{fmtShortTime(ev.at)}</span>
                         </div>

@@ -577,3 +577,80 @@ test('Distributed lock prevents overlapping scheduled job execution', async () =
   await store.releaseLock('cron:poll');
   assert.equal(await store.acquireLock('cron:poll', 60), true);
 });
+
+test('Repeat reschedule in Tamil after English confirm prevents double-booking and removes TMS jargon', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const monday = new Date('2026-12-21T06:00:00.000Z');
+  const ndr = makeNdr({ awb: 'DLV_REPEAT_1', reason_code: 'CUSTOMER_NOT_REACHABLE' });
+  const shipment: TmsShipment = {
+    awb: 'DLV_REPEAT_1',
+    brand: ndr.brand,
+    status: 'NDR',
+    payment_mode: 'COD',
+    address: ndr.address,
+    next_attempt: null,
+    opted_out: false,
+  };
+  let postCount = 0;
+  let getCount = 0;
+
+  const client = new TmsClient({
+    apiKey: 'repeat-key',
+    disableWaitForTests: true,
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/reattempt')) {
+        postCount++;
+        const body = JSON.parse(String(init.body)) as { date: string; slot: string };
+        shipment.status = 'REATTEMPT_SCHEDULED';
+        shipment.next_attempt = { date: body.date, slot: body.slot };
+        return new Response(JSON.stringify(shipment), { status: 200 });
+      }
+      if (url.includes('/v1/shipments/DLV_REPEAT_1')) {
+        getCount++;
+        return new Response(JSON.stringify(shipment), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+
+  const { caseRecord } = await startConversationFromNdr(ndr, { source: 'demo', now: monday });
+  await handleCustomerMessage(caseRecord.conversation_id, 'Tomorrow evening please', { tmsClientOverride: client, now: monday });
+  const confirmed = await handleCustomerMessage(caseRecord.conversation_id, 'Yes, correct', { tmsClientOverride: client, now: monday });
+  assert.equal(confirmed.caseRecord.status, 'RESOLVED_REATTEMPT');
+  assert.equal(postCount, 1);
+  assert.doesNotMatch(confirmed.messages[0].text, /\bTMS\b/i);
+
+  // Repeat SAME slot in Tamil -> must verify live TMS, keep existing booking, zero duplicate POST!
+  const repeatTa = await handleCustomerMessage(caseRecord.conversation_id, 'நாளை மாலை வாருங்கள்', {
+    tmsClientOverride: client,
+    now: monday,
+  });
+  assert.equal(postCount, 1);
+  assert.ok(getCount >= 1);
+  assert.equal(repeatTa.caseRecord.status, 'RESOLVED_REATTEMPT');
+  assert.doesNotMatch(repeatTa.messages[0].text, /\bTMS\b/i);
+  assert.ok(repeatTa.caseRecord.timeline.some((e) => e.event === 'REATTEMPT_DUPLICATE_PREVENTED'));
+
+  // Request DIFFERENT slot after confirmation -> must hold for ops, zero conflicting POST!
+  const diffSlot = await handleCustomerMessage(caseRecord.conversation_id, 'Actually make it tomorrow morning', {
+    tmsClientOverride: client,
+    now: monday,
+  });
+  assert.equal(postCount, 1);
+  assert.equal(shipment.next_attempt?.slot, 'evening'); // Existing booking untouched!
+  assert.equal(diffSlot.caseRecord.status, 'NEEDS_ATTENTION');
+  assert.doesNotMatch(diffSlot.messages[0].text, /\bTMS\b/i);
+  assert.ok(diffSlot.caseRecord.timeline.some((e) => e.event === 'REATTEMPT_CHANGE_REQUESTED'));
+
+  // If live TMS diverges from prior booking, must NOT claim "existing booking retained"
+  shipment.next_attempt = { date: '2026-12-23', slot: 'morning' };
+  const mismatch = await handleCustomerMessage(caseRecord.conversation_id, 'Tomorrow evening works', {
+    tmsClientOverride: client,
+    now: monday,
+  });
+  assert.equal(postCount, 1);
+  assert.equal(mismatch.caseRecord.status, 'NEEDS_ATTENTION');
+  assert.ok(mismatch.caseRecord.timeline.some((e) => e.event === 'REATTEMPT_STATE_MISMATCH'));
+});

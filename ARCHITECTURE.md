@@ -56,10 +56,12 @@ Stored in either **Upstash Redis REST** (for durable cross-instance state on Ver
 - **Decision:** Atomic **Upstash Redis REST Lua `EVAL`** rate limiter keyed by SHA-256 hash of the TMS API key (`dellos:rl:{keyHash}` + shared `Retry-After` block key `dellos:rl:block:{keyHash}`), enforcing 30 req/60s across serverless instances with zero external deps. Falls back to a serialized `globalThis` sliding-window queue when Redis env vars are absent or transiently unreachable. Honors `429 Retry-After` and retries `5xx` with exponential backoff + jitter.
 - **Trade-off:** Uses a fixed 60s Redis window (`INCR` + `PEXPIRE`) for atomicity in one round-trip; a true sliding-window sorted set would smooth boundary bursts further at slightly higher Redis cost.
 
-### 2. Idempotent Write-Backs & Lost-Write Reconciliation
+### 2. Idempotent Write-Backs, Repeat-Reschedule Guard & Lost-Write Reconciliation
 - **Decision:** Every write sends a deterministic `Idempotency-Key` (`dellos-{action}-{awb}-{sha256}`). On any network error, timeout, or `5xx`, the client **queries `GET /v1/shipments/{awb}` first** before retrying.
   - If the shipment already matches our intended state → return `outcome: "confirmed", reconciled: true` (zero duplicate writes).
   - If retries exhaust without confirmation → mark case `ACTION_UNCERTAIN` and surface in the Ops Console "Needs Attention" queue. Never silently report success.
+  - **Post-confirmation repeat reschedules:** Once `tms_next_attempt` exists, a repeat request for the **same** date+slot verifies `GET /v1/shipments/{awb}` before stating *"existing booking retained"* (0 duplicate `POST`s). A request for a **different** date/slot or a mismatched live TMS booking hands off to ops (`NEEDS_ATTENTION`) without overwriting.
+  - **Customer-facing copy:** Plain language without internal jargon (`"TMS"`) across EN/Hinglish/HI/TA; technical details stay in the Ops Console.
 
 ### 3. Deterministic Multilingual Engine + Optional PII-Masked LLM Fallback
 - **Decision:** Core extraction & response generation for English, Hinglish, Hindi Devanagari, and Tamil script runs deterministically in application code, enforcing strict rules (date range, Sunday block, slot validation, pincode rejection, confirmation turn, forbidden promises, STOP opt-out). An optional LLM adapter (`GEMINI_API_KEY` or `OPENAI_API_KEY`) only runs on unresolved/unclear turns and **always masks PII (`maskPiiInText`)** before calling the provider.

@@ -34,6 +34,8 @@ export type AgentDecision =
   | { kind: 'redirect'; reply: string }
   | { kind: 'propose_action'; reply: string; pending: PendingAction; draftAddress?: ConversationCase['draft_address'] }
   | { kind: 'confirm_action'; pending: PendingAction }
+  | { kind: 'already_scheduled'; existing: { date: string; slot: string }; requested: { date: string; slot: DeliverySlot } }
+  | { kind: 'reschedule_change_request'; existing: { date: string; slot: string }; requested: { date: string; slot: DeliverySlot } }
   | { kind: 'ask_followup'; reply: string; draftAddress?: ConversationCase['draft_address']; markUnclear?: boolean; needsAttentionReason?: string };
 
 export function normalizeLanguage(lang: string | null | undefined, fallback: Language = 'en'): Language {
@@ -494,6 +496,57 @@ function msgAskClarify(lang: Language, reasonCode: string): string {
   return m[lang];
 }
 
+function localizeSlot(lang: Language, slot: string): string {
+  const s = slot.toLowerCase();
+  if (lang === 'hi') return s === 'morning' ? 'सुबह' : s === 'afternoon' ? 'दोपहर' : s === 'evening' ? 'शाम' : slot;
+  if (lang === 'ta') return s === 'morning' ? 'காலை' : s === 'afternoon' ? 'மதியம்' : s === 'evening' ? 'மாலை' : slot;
+  if (lang === 'hinglish') return s === 'morning' ? 'subah' : s === 'afternoon' ? 'dopahar' : s === 'evening' ? 'shaam' : slot;
+  return s;
+}
+
+export function msgAlreadyScheduledSameSlot(
+  lang: Language,
+  awb: string,
+  date: string,
+  slot: string,
+  verified: boolean,
+): string {
+  const sl = localizeSlot(lang, slot);
+  if (!verified) {
+    const u: Record<Language, string> = {
+      en: `We already have a delivery booking recorded for order ${awb} on ${date} (${sl}). I have asked our team to double-check it so no duplicate trip is created.`,
+      hinglish: `Order ${awb} ke liye ${date} (${sl}) ki booking pehle se darj hai. Duplicate booking na ho, isliye maine apni team ko check karne ke liye bhej diya hai.`,
+      hi: `ऑर्डर ${awb} के लिए ${date} (${sl}) की डिलीवरी पहले से दर्ज है। डुप्लीकेट बुकिंग से बचने के लिए मैंने टीम को इसे जाँचने के लिए भेज दिया है।`,
+      ta: `ஆர்டர் ${awb}-க்கு ${date} (${sl}) அன்று டெலிவரி ஏற்கனவே பதிவு செய்யப்பட்டுள்ளது. இரட்டைப் பதிவைத் தவிர்க்க எங்கள் குழு சரிபார்க்கும்.`,
+    };
+    return u[lang];
+  }
+  const m: Record<Language, string> = {
+    en: `Your delivery for order ${awb} is already scheduled for ${date} (${sl}). Your existing booking is retained and no duplicate booking was created.`,
+    hinglish: `Aapke order ${awb} ki delivery pehle se ${date} (${sl}) ke liye scheduled hai. Purani booking bani hui hai aur koi duplicate booking nahi ki gayi.`,
+    hi: `आपके ऑर्डर ${awb} की डिलीवरी पहले से ${date} (${sl}) के लिए तय है। आपकी मौजूदा बुकिंग सुरक्षित है और कोई नई डुप्लीकेट बुकिंग नहीं बनाई गई है।`,
+    ta: `உங்கள் ஆர்டர் ${awb} டெலிவரி ஏற்கனவே ${date} (${sl}) அன்று பதிவு செய்யப்பட்டுள்ளது. உங்கள் தற்போதைய பதிவு அப்படியே உள்ளது; இரட்டைப் பதிவு செய்யப்படவில்லை.`,
+  };
+  return m[lang];
+}
+
+export function msgRescheduleChangeHandoff(
+  lang: Language,
+  awb: string,
+  existing: { date: string; slot: string },
+  requested: { date: string; slot: string },
+): string {
+  const oldSl = localizeSlot(lang, existing.slot);
+  const newSl = localizeSlot(lang, requested.slot);
+  const m: Record<Language, string> = {
+    en: `Your delivery for order ${awb} is currently confirmed for ${existing.date} (${oldSl}). To avoid conflicting trips, I have not overwritten it — our team will review your request to move it to ${requested.date} (${newSl}).`,
+    hinglish: `Order ${awb} abhi ${existing.date} (${oldSl}) ke liye confirmed hai. Conflicting booking se bachne ke liye maine isse overwrite nahi kiya — hamari team ${requested.date} (${newSl}) par shift karne ki request check karegi.`,
+    hi: `ऑर्डर ${awb} अभी ${existing.date} (${oldSl}) के लिए कन्फ़र्म है। दो अलग बुकिंग से बचने के लिए मैंने इसे नहीं बदला है — हमारी टीम इसे ${requested.date} (${newSl}) पर बदलने के आपके अनुरोध की जाँच करेगी।`,
+    ta: `ஆர்டர் ${awb} தற்போது ${existing.date} (${oldSl}) அன்று உறுதிப்படுத்தப்பட்டுள்ளது. குழப்பத்தைத் தவிர்க்க அதை மாற்றவில்லை — ${requested.date} (${newSl}) க்கு மாற்றும் உங்கள் கோரிக்கையை எங்கள் குழு சரிபார்க்கும்.`,
+  };
+  return m[lang];
+}
+
 export function msgActionConfirmed(
   lang: Language,
   action: PendingAction,
@@ -501,50 +554,50 @@ export function msgActionConfirmed(
 ): string {
   if (action.type === 'reattempt') {
     const d = action.payload.date || '';
-    const s = action.payload.slot || 'morning';
+    const s = localizeSlot(lang, action.payload.slot || 'morning');
     const m: Record<Language, string> = {
-      en: `Done! Your re-attempt for ${opts.awb} is scheduled in the TMS for ${d} (${s}).`,
-      hinglish: `Done! Aapka order ${opts.awb} TMS mein ${d} (${s}) ke liye reschedule ho gaya hai.`,
-      hi: `हो गया! आपका ऑर्डर ${opts.awb} TMS में ${d} (${s}) के लिए शेड्यूल कर दिया गया है।`,
-      ta: `முடிந்தது! உங்கள் ஆர்டர் ${opts.awb} ${d} (${s}) அன்று மறுமுயற்சிக்காக TMS-இல் பதிவு செய்யப்பட்டது.`,
+      en: `Done! Your delivery for order ${opts.awb} is scheduled for ${d} (${s}).`,
+      hinglish: `Done! Aapka order ${opts.awb} ${d} (${s}) ke liye reschedule ho gaya hai.`,
+      hi: `हो गया! आपका ऑर्डर ${opts.awb} ${d} (${s}) के लिए शेड्यूल कर दिया गया है।`,
+      ta: `முடிந்தது! உங்கள் ஆர்டர் ${opts.awb} ${d} (${s}) அன்று டெலிவரி செய்ய பதிவு செய்யப்பட்டது.`,
     };
     return m[lang];
   }
   if (action.type === 'address_update') {
     const p = action.payload;
     const m: Record<Language, string> = {
-      en: `Done! Your delivery address for ${opts.awb} has been updated in the TMS (${p.line1}, near ${p.landmark}, ${p.pincode}).`,
-      hinglish: `Done! Order ${opts.awb} ka address TMS mein update ho gaya hai (${p.line1}, ${p.landmark} ke paas, ${p.pincode}).`,
-      hi: `हो गया! ऑर्डर ${opts.awb} का पता TMS में अपडेट कर दिया गया है (${p.line1}, ${p.landmark} के पास, ${p.pincode})।`,
-      ta: `முடிந்தது! ஆர்டர் ${opts.awb} முகவரி TMS-இல் புதுப்பிக்கப்பட்டது (${p.line1}, ${p.landmark} அருகில், ${p.pincode}).`,
+      en: `Done! Your delivery address for order ${opts.awb} has been updated (${p.line1}, near ${p.landmark}, ${p.pincode}).`,
+      hinglish: `Done! Order ${opts.awb} ka delivery address update ho gaya hai (${p.line1}, ${p.landmark} ke paas, ${p.pincode}).`,
+      hi: `हो गया! ऑर्डर ${opts.awb} का डिलीवरी पता अपडेट कर दिया गया है (${p.line1}, ${p.landmark} के पास, ${p.pincode})।`,
+      ta: `முடிந்தது! ஆர்டர் ${opts.awb} டெலிவரி முகவரி புதுப்பிக்கப்பட்டது (${p.line1}, ${p.landmark} அருகில், ${p.pincode}).`,
     };
     return m[lang];
   }
   if (action.type === 'prepaid') {
     const link = opts.paymentLink ? ` Payment link: ${opts.paymentLink}` : '';
     const m: Record<Language, string> = {
-      en: `Done! Your order ${opts.awb} has been switched to prepaid in the TMS.${link}`,
-      hinglish: `Done! Aapka order ${opts.awb} TMS mein prepaid switch ho gaya hai.${link}`,
-      hi: `हो गया! आपका ऑर्डर ${opts.awb} TMS में प्रीपेड कर दिया गया है।${link}`,
-      ta: `முடிந்தது! உங்கள் ஆர்டர் ${opts.awb} TMS-இல் முன்பணமாக மாற்றப்பட்டது.${link}`,
+      en: `Done! Your order ${opts.awb} has been switched to online payment.${link}`,
+      hinglish: `Done! Aapka order ${opts.awb} online payment mein switch ho gaya hai.${link}`,
+      hi: `हो गया! आपका ऑर्डर ${opts.awb} ऑनलाइन भुगतान में बदल दिया गया है।${link}`,
+      ta: `முடிந்தது! உங்கள் ஆர்டர் ${opts.awb} ஆன்லைன் கட்டணத்திற்கு மாற்றப்பட்டது.${link}`,
     };
     return m[lang];
   }
   const m: Record<Language, string> = {
-    en: `Done! Your order ${opts.awb} is confirmed for return to origin (RTO) in the TMS.`,
-    hinglish: `Done! Aapka order ${opts.awb} TMS mein RTO (return) confirm ho gaya hai.`,
-    hi: `हो गया! आपका ऑर्डर ${opts.awb} TMS में रिटर्न (RTO) के लिए कन्फ़र्म कर दिया गया है।`,
-    ta: `முடிந்தது! உங்கள் ஆர்டர் ${opts.awb} TMS-இல் திருப்பி அனுப்ப (RTO) உறுதிப்படுத்தப்பட்டது.`,
+    en: `Done! Your order ${opts.awb} is confirmed for return.`,
+    hinglish: `Done! Aapka order ${opts.awb} return ke liye confirm ho gaya hai.`,
+    hi: `हो गया! आपका ऑर्डर ${opts.awb} रिटर्न के लिए कन्फ़र्म कर दिया गया है।`,
+    ta: `முடிந்தது! உங்கள் ஆர்டர் ${opts.awb} திருப்பி அனுப்ப உறுதிப்படுத்தப்பட்டது.`,
   };
   return m[lang];
 }
 
 export function msgActionUncertain(lang: Language, awb: string): string {
   const m: Record<Language, string> = {
-    en: `We recorded your request for ${awb}, but could not confirm the update with our transport system right now. Our operations team is checking it so we do not duplicate your delivery.`,
-    hinglish: `Aapki request ${awb} ke liye note ho gayi hai, lekin TMS se abhi confirmation nahi mil paaya. Hamari ops team check kar rahi hai taaki duplicate booking na ho.`,
-    hi: `ऑर्डर ${awb} के लिए आपका अनुरोध नोट कर लिया गया है, लेकिन अभी सिस्टम से पुष्टि नहीं हो पाई। हमारी ऑप्स टीम इसकी जाँच कर रही है ताकि डुप्लीकेट बुकिंग न हो।`,
-    ta: `ஆர்டர் ${awb} கோரிக்கை பதிவு செய்யப்பட்டது, ஆனால் தற்போது அமைப்பிலிருந்து உறுதிப்படுத்த முடியவில்லை. எங்கள் செயல்பாட்டுக் குழு இதைச் சரிபார்த்துக் கொண்டிருக்கிறது.`,
+    en: `We recorded your request for order ${awb}, but could not confirm the update right now. Our team is checking it so we do not create a duplicate booking.`,
+    hinglish: `Aapki request order ${awb} ke liye note ho gayi hai, lekin abhi confirmation nahi mil paaya. Hamari team check kar rahi hai taaki duplicate booking na ho.`,
+    hi: `ऑर्डर ${awb} के लिए आपका अनुरोध नोट कर लिया गया है, लेकिन अभी पुष्टि नहीं हो पाई। हमारी टीम इसकी जाँच कर रही है ताकि डुप्लीकेट बुकिंग न हो।`,
+    ta: `ஆர்டர் ${awb} கோரிக்கை பதிவு செய்யப்பட்டது, ஆனால் தற்போது உறுதிப்படுத்த முடியவில்லை. இரட்டைப் பதிவைத் தவிர்க்க எங்கள் குழு இதைச் சரிபார்க்கிறது.`,
   };
   return m[lang];
 }
@@ -902,6 +955,22 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       return {
         kind: 'ask_followup',
         reply: enforceNoForbiddenPromises(msgAskClarify(lang, c.reason_code), lang),
+      };
+    }
+
+    // Prevent silent double-booking or conflicting overwrites when a re-attempt is already confirmed.
+    if (c.tms_next_attempt?.date && c.tms_next_attempt?.slot) {
+      if (c.tms_next_attempt.date === chosenDate && c.tms_next_attempt.slot === chosenSlot) {
+        return {
+          kind: 'already_scheduled',
+          existing: { date: c.tms_next_attempt.date, slot: c.tms_next_attempt.slot },
+          requested: { date: chosenDate, slot: chosenSlot },
+        };
+      }
+      return {
+        kind: 'reschedule_change_request',
+        existing: { date: c.tms_next_attempt.date, slot: c.tms_next_attempt.slot },
+        requested: { date: chosenDate, slot: chosenSlot },
       };
     }
 

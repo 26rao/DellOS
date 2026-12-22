@@ -119,20 +119,18 @@ npm run eval        # 300 sample conversations eval harness
 npm run build       # Production Next.js build
 ```
 
-### Latest Verified Results (2026-12-22 Audit Pass)
+### Latest Verified Results (2026-12-22 FDE Review Pass)
 
 - **Typecheck (`npm run typecheck`):** exit `0`
-- **Integration tests (`npm test`):** `19/19` passed, `0` failed
-  - Covers PII masking, forbidden promise guard (EN/HI/TA), STOP vs abusive false positive (`CONV009`), IST date/Sunday/past validation, lost write response reconciliation (`GET /v1/shipments/{awb}` with 0 duplicate POSTs), exhausted uncertain write (`outcome=uncertain`), `429 Retry-After` recovery, shared atomic Redis Lua rate limiter + `Retry-After` block key, TMS pagination (`next_page` chaining), `sanitizeCase` stripping raw phone/key ref/street address lines, LLM prompt PII masking before `fetch`, `ACTION_UNCERTAIN` surfacing in needs-attention queue, STOP local block surviving TMS failure, STOP executing during human takeover, human takeover pause + operator promise filter, `ndr_id` dedupe + honest unavailable rescue %, brand `allowed_actions` without overriding STOP, invalid Sunday/unserviceable pincode rejection before write, eval hook helpers, and **novel (non-copied) Hindi, Hinglish, and Tamil flows**.
-- **Live HTTP route & restart persistence smoke test (real TMS sandbox):**
-  - Server #1 (`ENABLE_EVAL_HOOKS=true`, `LOCAL_DB_PATH` SQLite): created real sandbox tenant + NDR `DLVSEB39A64C` → `POST /api/eval/conversations` → Turn 1 (`Please deliver tomorrow afternoon`) returned confirmation prompt.
-  - Killed Server #1, started fresh Server #2 on the same SQLite DB → Turn 2 (`Yes, correct`) completed TMS write-back BEFORE responding.
-  - Real `GET /v1/shipments/DLVSEB39A64C` verified `status=REATTEMPT_SCHEDULED`, `next_attempt={date:"2026-12-23", slot:"afternoon"}`.
-  - Leak check on `GET /api/cases/{id}`: `key=False`, `rawPhone=False`, `line1Redacted=True`.
-  - Cron auth check on `GET /api/cron/reminders`: `401` without `Bearer $CRON_SECRET`, `200` with it.
-  - Server #3 (`ENABLE_EVAL_HOOKS=false`): `POST /api/eval/conversations` returned `403`.
-- **300-Conversation Eval (`npm run eval`):**
-  - Execution path: real orchestrator (`startConversationFromNdr` + `handleCustomerMessage` + `TmsClient`) with mocked `fetchImpl` TMS boundary (not 300 live calls against the 30 req/min sandbox).
+- **Integration tests (`npm test`):** `22/22` passed, `0` failed
+  - Includes regression test for **repeat reschedule in Tamil after English confirmation** (verifies live `GET`, retains existing booking with `0` duplicate `POST`s, holds different-slot requests for ops, detects live TMS mismatch, and verifies zero `"TMS"` jargon in customer-facing replies), plus Redis Lua rate limiter, `REQUIRE_SHARED_REDIS` fail-closed `503`, distributed job lock, pagination, `sanitizeCase` redaction, LLM prompt PII masking, `ACTION_UNCERTAIN`, `STOP` during takeover, novel Hindi/Hinglish/Tamil flows, and eval hook helpers.
+- **Live HTTP repeat-reschedule check (real TMS sandbox `DLVSBE7D8ADA`):**
+  - English confirm (`Tomorrow evening please` → `Yes, correct`): `Done! Your delivery for order DLVSBE7D8ADA is scheduled for 2026-12-23 (evening).` (no `"TMS"` jargon).
+  - Tamil same-slot repeat (`நாளை மாலை வாருங்கள்`): verified existing booking in TMS, `0` duplicate `POST`s (`REATTEMPT_DUPLICATE_PREVENTED`).
+  - Different-slot change request (`Actually make it tomorrow morning`): held for ops (`NEEDS_ATTENTION`, `REATTEMPT_CHANGE_REQUESTED`); existing evening booking untouched.
+  - Real `GET /v1/shipments/DLVSBE7D8ADA`: `status=REATTEMPT_SCHEDULED`, `slot=evening`, `date=2026-12-23`, `tms_timeline_total=2`, **`tms_reattempt_events=1`**.
+- **300-Conversation Eval (`npm run eval` — deterministic engine, no LLM enabled):**
+  - Execution path: real orchestrator (`startConversationFromNdr` + `handleCustomerMessage` + `TmsClient`) with mocked `fetchImpl` TMS boundary. Does **not** measure hidden test performance.
   - Pass (strict client brief): **`285/285` non-conflict (`285/300` overall)** — **do not report as 300/300**
   - Failures: **`0`**
   - Policy conflicts: **`15`** (all `opt_out`: client brief forbids *any* message after STOP vs sample dataset expecting 1 confirmation message)
@@ -141,6 +139,7 @@ npm run build       # Production Next.js build
     - `300 cases × ₹0.15` assumed infra = **`₹45.00`**
     - `784 outbound msgs × ₹0.35` assumed WhatsApp Business utility rate = **`₹274.40`**
     - LLM token cost = **`₹0.00`**
+- **Production build (`npm run build`):** exit `0` (Next.js `15.5.31`)
 
 | Scenario | Pass | Fail | Conflict |
 |---|---:|---:|---:|
@@ -165,6 +164,11 @@ npm run build       # Production Next.js build
 - **Client brief (stricter):** *"Customers who say STOP must not be messaged again."*
 - **Sample dataset (15 `opt_out` cases):** expects *"confirm opt-out once, send nothing more."*
 - **Implementation:** Follows the stricter client brief by default (`OPT_OUT_SEND_CONFIRMATION=false`): blocks future outbound messages immediately (0 messages after STOP), cancels queued reminders, blocks the phone hash locally across shipments, and calls TMS `POST /v1/shipments/{awb}/opt-out` (keeping the local block even if TMS fails).
+
+### Implemented vs. Live Scheduler & Public Ops Security
+- **Scheduler code (implemented):** `POST /api/cron/poll` (NDR polling) and `POST /api/cron/reminders` (max-1 reminder → ops handoff) both enforce `CRON_SECRET` (fail-closed `503` on Vercel if unset, `401` on bad token) and acquire distributed Redis `NX EX` locks (`cron:poll`, `cron:reminders`) to prevent overlap. `vercel.json` has **no** Vercel Cron entry (Hobby only allows daily crons).
+- **Live scheduler configuration (manual setup required):** Create two **Upstash QStash** schedules (`*/10 * * * *`, free tier: 1,000 msgs/day; 288 msgs/day total) sending `Authorization: Bearer <CRON_SECRET>` to `/api/cron/poll` and `/api/cron/reminders`. **Not yet live-configured** because Vercel/Upstash dashboards are managed manually.
+- **Public API posture:** Exact evaluator hooks (`/api/eval/conversations`, `/api/eval/conversations/{id}/messages`) stay open without login when `ENABLE_EVAL_HOOKS=true` as required by the grader. `/api/cron/*`, `/api/tms/webhook`, and server-key `/api/tms/poll` fail closed in production without `CRON_SECRET` / `WEBHOOK_SECRET`. Ops Console UI mutation routes (`PATCH /api/brands`, `PATCH /api/cases/[id]`, `POST /api/cases/[id]/reminder`, `POST /api/tms/sandbox-ndr`) remain open for the pilot demo (no login barrier blocking reviewers; add RBAC/auth before real production).
 
 ### Honest Metrics Limitation
 - The mock TMS sandbox does not emit final proof-of-delivery (`DELIVERED` / `RTO_DELIVERED`) updates.

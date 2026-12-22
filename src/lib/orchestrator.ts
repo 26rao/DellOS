@@ -15,7 +15,9 @@ import {
   decideAgentTurn,
   msgActionConfirmed,
   msgActionUncertain,
+  msgAlreadyScheduledSameSlot,
   msgOptOutConfirmation,
+  msgRescheduleChangeHandoff,
   normalizeLanguage,
   tryMaskedLlmFallback,
 } from './agent';
@@ -422,6 +424,97 @@ export async function handleCustomerMessage(
     replyText = enforceNoForbiddenPromises(replyText, c.language);
     addMessage(c, 'agent', replyText, { type: 'followup' });
     replies.push({ text: replyText });
+  } else if (decision.kind === 'already_scheduled') {
+    const { existing, requested } = decision;
+    let verifiedInTms = false;
+    let tmsMismatch = false;
+    if (tmsClient) {
+      try {
+        const current = await tmsClient.getShipment(c.awb);
+        if (
+          current.status === 'REATTEMPT_SCHEDULED' &&
+          current.next_attempt?.date === existing.date &&
+          current.next_attempt?.slot === existing.slot
+        ) {
+          verifiedInTms = true;
+          c.tms_status = current.status;
+          c.tms_next_attempt = { date: current.next_attempt.date, slot: String(current.next_attempt.slot) };
+        } else {
+          tmsMismatch = true;
+        }
+      } catch (err) {
+        addTimeline(
+          c,
+          'tms',
+          'BOOKING_VERIFY_FAILED',
+          `Could not verify existing booking ${existing.date} (${existing.slot}) in TMS: ${err instanceof Error ? err.message : String(err)}`,
+          'warn',
+        );
+      }
+    }
+
+    if (tmsMismatch) {
+      c.status = 'NEEDS_ATTENTION';
+      c.handoff_summary = `Repeat request for ${requested.date} (${requested.slot}), but live TMS no longer matches prior booking ${existing.date} (${existing.slot}).`;
+      c.next_recommended_action = 'Verify live shipment state in TMS before re-booking.';
+      addTimeline(c, 'tms', 'REATTEMPT_STATE_MISMATCH', c.handoff_summary, 'error');
+      const text = enforceNoForbiddenPromises(msgActionUncertain(c.language, c.awb), c.language);
+      addMessage(c, 'agent', text, { type: 'booking_mismatch' });
+      replies.push({ text });
+    } else if (verifiedInTms) {
+      c.status = 'RESOLVED_REATTEMPT';
+      c.handoff_summary = `Repeat request for ${requested.date} (${requested.slot}) ignored; existing booking verified in TMS and retained (no duplicate POST).`;
+      c.next_recommended_action = 'Existing booking retained (verified in TMS); monitor courier attempt.';
+      addTimeline(
+        c,
+        'safety',
+        'REATTEMPT_DUPLICATE_PREVENTED',
+        `Existing booking ${existing.date} (${existing.slot}) verified in TMS and retained. Duplicate POST prevented.`,
+        'ok',
+      );
+      const text = enforceNoForbiddenPromises(
+        msgAlreadyScheduledSameSlot(c.language, c.awb, existing.date, existing.slot, true),
+        c.language,
+      );
+      addMessage(c, 'agent', text, { type: 'already_scheduled_verified' });
+      replies.push({ text });
+    } else {
+      c.status = 'NEEDS_ATTENTION';
+      c.handoff_summary = `Repeat request for ${requested.date} (${requested.slot}) blocked locally to prevent duplicates, but live TMS could not be checked.`;
+      c.next_recommended_action = 'Verify existing booking in TMS before taking action.';
+      addTimeline(
+        c,
+        'safety',
+        'REATTEMPT_DUPLICATE_PREVENTED_UNVERIFIED',
+        `Blocked duplicate POST for ${existing.date} (${existing.slot}) locally; live TMS verification unavailable.`,
+        'warn',
+      );
+      const text = enforceNoForbiddenPromises(
+        msgAlreadyScheduledSameSlot(c.language, c.awb, existing.date, existing.slot, false),
+        c.language,
+      );
+      addMessage(c, 'agent', text, { type: 'already_scheduled_unverified' });
+      replies.push({ text });
+    }
+  } else if (decision.kind === 'reschedule_change_request') {
+    const { existing, requested } = decision;
+    c.status = 'NEEDS_ATTENTION';
+    c.pending_action = null;
+    c.handoff_summary = `Customer asked to change confirmed delivery from ${existing.date} (${existing.slot}) to ${requested.date} (${requested.slot}). Existing booking left untouched to prevent conflicting trips.`;
+    c.next_recommended_action = `Ops review: confirm change ${existing.date} (${existing.slot}) → ${requested.date} (${requested.slot}) in TMS.`;
+    addTimeline(
+      c,
+      'safety',
+      'REATTEMPT_CHANGE_REQUESTED',
+      `Held change request ${existing.date} (${existing.slot}) → ${requested.date} (${requested.slot}) for ops review; no conflicting POST sent.`,
+      'warn',
+    );
+    const text = enforceNoForbiddenPromises(
+      msgRescheduleChangeHandoff(c.language, c.awb, existing, requested),
+      c.language,
+    );
+    addMessage(c, 'agent', text, { type: 'reschedule_change_handoff' });
+    replies.push({ text });
   } else if (decision.kind === 'confirm_action') {
     const action = decision.pending;
     c.pending_action = null;
