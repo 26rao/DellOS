@@ -5,15 +5,29 @@
 }
 
 body {
-  background-color: #f4f6f9;
+  background: linear-gradient(135deg, #eef3f8 0%, #f4f7fb 52%, #edf5f5 100%);
   color: #0f172a;
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Devanagari", "Noto Sans Tamil", sans-serif;
 }
 
 .chat-wallpaper {
-  background-color: #eae4da;
-  background-image: radial-gradient(rgba(15, 23, 42, 0.06) 1px, transparent 0);
-  background-size: 18px 18px;
+  background-color: #eef2f6;
+  background-image: radial-gradient(rgba(11, 22, 44, 0.08) 1px, transparent 0);
+  background-size: 20px 20px;
+}
+
+.dellos-command-grid {
+  background-color: #0b162c;
+  background-image:
+    radial-gradient(circle at 82% 18%, rgba(20, 184, 166, 0.24), transparent 45%),
+    radial-gradient(circle at 12% 85%, rgba(56, 189, 248, 0.16), transparent 42%),
+    radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px),
+    linear-gradient(135deg, #0b162c 0%, #0e1f3d 55%, #0a2a33 100%);
+  background-size: auto, auto, 22px 22px, auto;
+}
+
+.dellos-card {
+  box-shadow: 0 1px 2px rgba(11, 22, 44, 0.04), 0 10px 28px -16px rgba(11, 22, 44, 0.14);
 }
 
 .tabular-nums {
@@ -23,7 +37,7 @@ body {
 @keyframes dellosFadeIn {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -33,13 +47,26 @@ body {
 
 @keyframes dellosSlideIn {
   from {
-    opacity: 0.6;
-    transform: translateX(18px);
+    opacity: 0.7;
+    transform: translateX(22px);
   }
   to {
     opacity: 1;
     transform: translateX(0);
   }
+}
+
+@keyframes dellosFlowDash {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.dellos-flow-active {
+  animation: dellosFlowDash 2.2s linear infinite;
 }
 
 /* Honor user motion preferences across all custom transitions/animations */
@@ -51,5 +78,8 @@ body {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  .dellos-flow-active {
+    animation: none !important;
   }
 }

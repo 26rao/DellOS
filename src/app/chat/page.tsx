@@ -245,22 +245,22 @@ function ChatContent() {
 
         {/* WhatsApp-style chat frame */}
         <section className={`${showListOnMobile ? 'hidden' : 'flex'} h-[660px] flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-xs md:col-span-8 md:flex`}>
-          <div className="flex items-center justify-between bg-[#075e54] px-4 py-3 text-white">
+          <div className="dellos-command-grid flex items-center justify-between px-4 py-3 text-white">
             <div className="flex min-w-0 items-center gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/20 text-sm font-semibold">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-400 to-cyan-500 text-sm font-bold text-[#06202a] shadow-md shadow-teal-500/20">
                 D
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-sm font-semibold">
                   <span>Dellivery Support</span>
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-300" />
+                  <ShieldCheck className="h-3.5 w-3.5 text-teal-300" />
                 </div>
-                <div className="truncate text-[11px] text-emerald-100">
+                <div className="truncate text-[11px] text-teal-100/90">
                   {activeCase ? `${activeCase.awb} · ${activeCase.brand} · ${activeCase.status}` : 'Select or create a test case'}
                 </div>
               </div>
             </div>
-            <span className="shrink-0 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-medium">
+            <span className="shrink-0 rounded-full border border-amber-400/30 bg-amber-400/15 px-2.5 py-0.5 text-[10px] font-semibold text-amber-200">
               Simulated
             </span>
           </div>
@@ -367,7 +367,7 @@ function ChatContent() {
             <button
               disabled={!activeCase || !input.trim() || sending}
               onClick={() => void sendMessage()}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-[#075e54] text-white hover:bg-[#064e46] disabled:opacity-40"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-teal-600 text-white shadow-sm shadow-teal-600/20 hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:opacity-40"
               aria-label="Send message"
             >
               <Send className="h-4 w-4" />

@@ -1,6 +1,6 @@
 # DellOS | NDR Rescue — Progress Log & Submission Audit
 
-Last updated: 2026-12-23 (Interactive recovery flow, issue breakdown chart, and accessibility polish)
+Last updated: 2026-12-23 (Navy/teal visual redesign, SVG Recovery Flow hero & donut chart, visual QA)
 
 ## Current Status
 - **UI/UX redesign (`src/app/page.tsx`, `src/app/chat/page.tsx`):** Completed using Delhivery One / Shiprocket layout references (original DellOS styling, zero copied branding/business rules). Zero backend/business/eval-hook changes.
@@ -62,6 +62,24 @@ Last updated: 2026-12-23 (Interactive recovery flow, issue breakdown chart, and 
 - `1573e74` — `2026-12-23 15:38:19 +0530` — `feat(security): protect Ops Console APIs with OPS_ACCESS_TOKEN and scoped chat cookies`
 
 - `3e5e988` — `2026-12-23 16:39:19 +0530` — `fix: remove OPS_ACCESS_TOKEN blocker for open sandbox demo, add neutral dispute routing and case ageing`
+
+- `2d330c3` — `2026-12-23 19:55:42 +0530` — `feat(ui): add interactive recovery flow, issue chart, timeline badges, and reduced-motion polish`
+
+## Navy/Teal Visual Redesign & Headless Chrome Visual QA (2026-12-23)
+- **Visual changes (zero backend, eval-hook, security, or data changes):**
+  - Added `src/components/RecoveryHero.tsx` with the deep-navy connected SVG **Recovery flow** hero card (animated flowing dashed paths active **only** when upstream stages have `count > 0`, coral escalation branch to **Needs attention**, clickable filters, intentional zero-case state) and pure-SVG **Delivery issues** donut chart with clickable slices/legend (`No data yet` empty ring).
+  - Updated `src/app/globals.css`, `src/app/page.tsx`, and `src/app/chat/page.tsx` with cohesive deep-navy `#0b162c` / white / teal `#0d9488` / amber / coral visual system, top-accent KPI cards with tinted icon wells, deep-navy sidebar & drawer header, and matching simulated chat header.
+- **Visual QA performed via real headless Chrome (`chrome.exe --headless=new` on isolated scratch DB with 4 sandbox cases):**
+  - Caught & fixed **two real bugs**: (1) unlayered `.dellos-command-grid` `background-image` overrode Tailwind's navy gradient class, washing out the hero, drawer header, and chat header — fixed by embedding the linear gradient & solid `#0b162c` fallback inside `.dellos-command-grid`; (2) donut legend truncated `"Customer unreachable"` and vertical alignment hugged the bottom — fixed with `h-28 w-28` donut and `my-auto` centering.
+  - Added `min-w-0` / `overflow-x-hidden` on `<main>`, queue section, and header/search wrappers for mobile safety.
+  - Verified updated `v3_desktop.png` (`1440×1120`) and `v2_chat.png` (`1280×820`) render cleanly with high contrast and crisp Tamil/Hinglish/English typography.
+  - **Limitation:** True `390px` mobile screenshot QA is partially limited because headless Chrome on Windows clamps layout width to `~500px` and crops the screenshot PNG at `390px`; interactive screen recording / live click-through QA was not performed. Verify `390px` rendering via DevTools device emulation in your browser.
+- **Verified checks:**
+  - `npm run typecheck`: exit `0`
+  - `npm test`: **26/26 passed, 0 failed**
+  - `npm run eval`: **285/285 non-conflict (`285/300` overall), 0 failures, 15 STOP policy conflicts, 0 LLM calls (`₹0.00`), modeled cost `₹319.40`**
+  - `npm run build`: exit `0` (Next.js `15.5.31`)
+- **Remaining blockers:** Live Upstash Redis / `CRON_SECRET` / `WEBHOOK_SECRET` env vars and two Upstash QStash `*/10 * * * *` schedules (`/api/cron/poll`, `/api/cron/reminders`) still require manual dashboard setup (no Vercel/Upstash access performed).
 
 ## Interactive Recovery Flow & Accessibility Polish Pass (2026-12-23)
 - **Changes made (no backend/eval/security rule changes):**
