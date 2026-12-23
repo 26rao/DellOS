@@ -1,6 +1,6 @@
 # DellOS | NDR Rescue — Progress Log & Submission Audit
 
-Last updated: 2026-12-23 (Navy/teal visual redesign, SVG Recovery Flow hero & donut chart, visual QA)
+Last updated: 2026-12-23 (Cohesive light-surface Recovery Flow, compact KPIs, above-the-fold queue, top-bar hierarchy)
 
 ## Current Status
 - **UI/UX redesign (`src/app/page.tsx`, `src/app/chat/page.tsx`):** Completed using Delhivery One / Shiprocket layout references (original DellOS styling, zero copied branding/business rules). Zero backend/business/eval-hook changes.
@@ -64,6 +64,25 @@ Last updated: 2026-12-23 (Navy/teal visual redesign, SVG Recovery Flow hero & do
 - `3e5e988` — `2026-12-23 16:39:19 +0530` — `fix: remove OPS_ACCESS_TOKEN blocker for open sandbox demo, add neutral dispute routing and case ageing`
 
 - `2d330c3` — `2026-12-23 19:55:42 +0530` — `feat(ui): add interactive recovery flow, issue chart, timeline badges, and reduced-motion polish`
+
+## Cohesive Light-Surface & Above-the-Fold Refinement (2026-12-23)
+- **Visual changes (zero backend, eval-hook, security, or data changes):**
+  - Replaced the disconnected dark navy Recovery Flow box with a **compact white-surface Recovery Flow card** in `src/components/RecoveryHero.tsx`: 4 linear stages (*Failed NDR → Outreach sent → Replied → TMS confirmed*) connected by sleek animated SVG arrows (active only when upstream & downstream counts `> 0`), plus **Needs attention** explicitly separated as a dashed coral **exception branch** on the right.
+  - Made all 4 **KPI cards** compact horizontal strips with accessible `(i)` definition buttons (`title` + `aria-label`) — eliminated the truncated `line-clamp-2` description on `Rescued %`.
+  - Tightened vertical rhythm and donut size (`h-[92px] w-[92px]`) so KPIs + Recovery Flow + Delivery Issues + Tabs + Search/Filters + **all 4 shipment rows** fit comfortably above the fold at `1440×900`.
+  - Established clear **top-bar action hierarchy**: quiet `Refresh view` (UI reload only), grouped `Sandbox tools ▾` dropdown (*Create test case*, *Brand rules*, *System status*), and bold primary teal `Fetch from TMS` (live TMS polling).
+  - Unified semantic status colors across sidebar, KPIs, Recovery Flow, donut, queue tabs/badges, drawer clarity grid (balanced `3×2` + full-width `Next action`), timeline, and simulated chat header (`.dellos-navy-surface` replaces `.dellos-command-grid`).
+  - Added visible restrained motion (`dellosFlowDash`, `dellosSelectPop`, `dellosBackdropIn`, `dellosSlideIn`, filter-keyed `dellosFadeIn`) while honoring `prefers-reduced-motion: reduce`.
+  - Caught & fixed mobile layout polish via headless Chrome screenshot QA: full-width search bar above filter selects below `sm:` and tighter mobile tab padding so all 4 tabs + counts fit cleanly at `500px`.
+- **Verified checks:**
+  - `Select-String` confirmed zero remaining `dellos-command-grid` references in `src/`.
+  - `npm run typecheck`: exit `0`
+  - `npm test`: **26/26 passed, 0 failed**
+  - `npm run eval`: **285/285 non-conflict (`285/300` overall), 0 failures, 15 STOP policy conflicts, 0 LLM calls (`₹0.00`), modeled cost `₹319.40`**
+  - `npm run build`: exit `0` (Next.js `15.5.31`; `/` = `19.5 kB`, `/chat` = `4.52 kB`)
+  - Local HTTP checks on isolated `LOCAL_DB_PATH` (`3199` populated 4-case, `3198` empty 0-case): `/api/health` (`ok=true`), `/api/cases` (`4` / `0`), `/api/metrics` (`delivery_data_available=False`), `POST /api/eval/conversations` `{}` → `400` without login.
+  - Headless Chrome screenshots verified (`after_v4_desktop_1440x900.png`, `after_v4_empty.png`, `after_v4_mobile_500.png`, `after_v4_chat.png`).
+  - **Limitations:** True `390px` viewport capture is clamped to `~500px` by headless Chrome on Windows; no live screen recording of animations was captured (manual click test recommended: click any Recovery Flow stage/donut slice or open a case row to observe `dellosSelectPop`, filter fade-in, and drawer slide-in). Live QStash `*/10 * * * *` schedules and Upstash Redis remain unverified pending manual dashboard setup.
 
 ## Navy/Teal Visual Redesign & Headless Chrome Visual QA (2026-12-23)
 - **Visual changes (zero backend, eval-hook, security, or data changes):**

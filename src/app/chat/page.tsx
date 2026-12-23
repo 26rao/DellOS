@@ -245,7 +245,7 @@ function ChatContent() {
 
         {/* WhatsApp-style chat frame */}
         <section className={`${showListOnMobile ? 'hidden' : 'flex'} h-[660px] flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-xs md:col-span-8 md:flex`}>
-          <div className="dellos-command-grid flex items-center justify-between px-4 py-3 text-white">
+          <div className="dellos-navy-surface flex items-center justify-between px-4 py-3 text-white">
             <div className="flex min-w-0 items-center gap-3">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-400 to-cyan-500 text-sm font-bold text-[#06202a] shadow-md shadow-teal-500/20">
                 D

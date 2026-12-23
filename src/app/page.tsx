@@ -8,10 +8,12 @@ import {
   AlertTriangle,
   Bell,
   CheckCircle2,
+  ChevronDown,
   Clock,
   ExternalLink,
   Hand,
   Inbox,
+  Info,
   Menu,
   MessageSquare,
   Plus,
@@ -87,16 +89,16 @@ const LANG_LABELS: Record<string, string> = {
 const STATUS_META: Record<string, { label: string; cls: string }> = {
   OPEN: { label: 'Open', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
   AWAITING_CUSTOMER: { label: 'Waiting for reply', cls: 'bg-sky-50 text-sky-800 border-sky-200' },
-  AWAITING_CONFIRMATION: { label: 'Awaiting confirmation', cls: 'bg-slate-100 text-slate-800 border-slate-300' },
+  AWAITING_CONFIRMATION: { label: 'Awaiting confirmation', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   REMINDER_SENT: { label: 'Reminder sent (1/1)', cls: 'bg-amber-50 text-amber-900 border-amber-200' },
-  RESOLVED_REATTEMPT: { label: 'TMS: Re-attempt set', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
-  RESOLVED_ADDRESS: { label: 'TMS: Address updated', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
-  RESOLVED_PREPAID: { label: 'TMS: Prepaid link', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  RESOLVED_REATTEMPT: { label: 'TMS: Re-attempt set', cls: 'bg-teal-50 text-teal-800 border-teal-200' },
+  RESOLVED_ADDRESS: { label: 'TMS: Address updated', cls: 'bg-teal-50 text-teal-800 border-teal-200' },
+  RESOLVED_PREPAID: { label: 'TMS: Prepaid link', cls: 'bg-teal-50 text-teal-800 border-teal-200' },
   RESOLVED_RTO: { label: 'TMS: Return confirmed', cls: 'bg-slate-100 text-slate-800 border-slate-300' },
   OPTED_OUT: { label: 'Opted out (STOP)', cls: 'bg-rose-50 text-rose-800 border-rose-200' },
   CLOSED_POLITELY: { label: 'Closed politely', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
-  NEEDS_ATTENTION: { label: 'Needs attention', cls: 'bg-amber-100 text-amber-950 border-amber-300' },
-  HANDED_TO_OPS: { label: 'Handed to ops', cls: 'bg-orange-100 text-orange-950 border-orange-300' },
+  NEEDS_ATTENTION: { label: 'Needs attention', cls: 'bg-rose-50 text-rose-800 border-rose-200' },
+  HANDED_TO_OPS: { label: 'Handed to ops', cls: 'bg-rose-100 text-rose-900 border-rose-300' },
   ACTION_UNCERTAIN: { label: 'TMS write uncertain', cls: 'bg-rose-100 text-rose-900 border-rose-300' },
 };
 
@@ -290,6 +292,7 @@ export default function DeliveryExceptionsPage() {
   const [showBrandModal, setShowBrandModal] = useState(false);
   const [showCreateTestModal, setShowCreateTestModal] = useState(false);
   const [showPollModal, setShowPollModal] = useState(false);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
 
   const [testReason, setTestReason] = useState('CUSTOMER_NOT_REACHABLE');
@@ -366,6 +369,7 @@ export default function DeliveryExceptionsPage() {
         setShowBrandModal(false);
         setShowCreateTestModal(false);
         setShowPollModal(false);
+        setShowToolsMenu(false);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -409,6 +413,7 @@ export default function DeliveryExceptionsPage() {
   }, [allCases, tab, stageFilter, q, reasonFilter, langFilter, brandFilter]);
 
   const hasActiveFilters = Boolean(q.trim() || stageFilter || reasonFilter || langFilter || brandFilter || tab !== 'all');
+  const filterKey = `${tab}|${stageFilter || ''}|${reasonFilter}|${langFilter}|${brandFilter}|${q.trim()}`;
 
   const clearFilters = () => {
     setTab('all');
@@ -566,31 +571,31 @@ export default function DeliveryExceptionsPage() {
   return (
     <div className="flex min-h-screen overflow-x-hidden text-slate-900">
       {/* Deep Navy Sidebar Rail */}
-      <aside className="hidden w-[236px] shrink-0 flex-col border-r border-[#182a4a] bg-[#0b162c] text-slate-300 lg:flex">
-        <div className="flex h-16 items-center gap-3 border-b border-white/10 px-5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-teal-400 to-cyan-500 text-sm font-bold tracking-tight text-[#06202a] shadow-lg shadow-teal-500/20">
+      <aside className="hidden w-[216px] shrink-0 flex-col border-r border-[#1a2e52] bg-[#0f1f3d] text-slate-300 lg:flex">
+        <div className="flex h-14 items-center gap-2.5 border-b border-white/10 px-4">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-teal-400 to-cyan-500 text-sm font-bold tracking-tight text-[#06202a] shadow-sm shadow-teal-500/20">
             D
           </div>
           <div className="leading-tight">
             <div className="text-sm font-semibold tracking-tight text-white">DellOS</div>
-            <div className="text-[11px] text-teal-300/80">NDR Rescue Control</div>
+            <div className="text-[10px] font-medium text-teal-300/85">NDR Rescue Control</div>
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3 text-[13px] font-medium">
-          <div className="flex items-center gap-2.5 rounded-xl bg-white/10 px-3 py-2.5 text-white ring-1 ring-white/10">
+        <nav className="flex-1 space-y-1 p-2.5 text-[13px] font-medium">
+          <div className="flex items-center gap-2.5 rounded-lg border border-white/10 bg-white/10 px-3 py-2 text-white">
             <Inbox className="h-4 w-4 text-teal-300" />
             <span>Delivery exceptions</span>
           </div>
           <Link
             href={selected ? `/chat?caseId=${selected.conversation_id}` : '/chat'}
-            className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-slate-300 transition hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+            className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-slate-300 transition hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
           >
             <span className="flex items-center gap-2.5">
               <MessageSquare className="h-4 w-4" />
               <span>Customer chat</span>
             </span>
-            <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300 ring-1 ring-amber-400/30">
+            <span className="rounded-full bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300 ring-1 ring-amber-400/30">
               Sim
             </span>
           </Link>
@@ -599,14 +604,14 @@ export default function DeliveryExceptionsPage() {
               void fetchBrands();
               setShowBrandModal(true);
             }}
-            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-slate-300 transition hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-300 transition hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
           >
             <Settings2 className="h-4 w-4" />
             <span>Brand rules</span>
           </button>
           <button
             onClick={() => setShowSystemStatus(true)}
-            className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-slate-300 transition hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-slate-300 transition hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
           >
             <span className="flex items-center gap-2.5">
               <Activity className="h-4 w-4" />
@@ -621,11 +626,11 @@ export default function DeliveryExceptionsPage() {
           </button>
         </nav>
 
-        <div className="border-t border-white/10 p-4 text-[11px] leading-relaxed text-slate-400">
-          <div className="mb-1.5 inline-flex rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+        <div className="border-t border-white/10 p-3.5 text-[11px] leading-relaxed text-slate-400">
+          <div className="mb-1 inline-flex rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[9px] font-semibold text-amber-200">
             Public Sandbox Demo
           </div>
-          <div>Open for judging (no login). Web chat is simulated against the TMS sandbox; no real WhatsApp messages are sent.</div>
+          <div className="text-[10px]">Open for judging (no login). Web chat is simulated against the TMS sandbox; no real WhatsApp sent.</div>
         </div>
       </aside>
 
@@ -674,9 +679,9 @@ export default function DeliveryExceptionsPage() {
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Header */}
-        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:px-6">
-            <div className="flex min-w-0 flex-1 items-center gap-3">
+        <header className="sticky top-0 z-20 border-b border-slate-200/90 bg-white/95 backdrop-blur-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-5">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <button
                 onClick={() => setMobileNavOpen(true)}
                 className="shrink-0 rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 lg:hidden"
@@ -686,52 +691,123 @@ export default function DeliveryExceptionsPage() {
               </button>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-base font-semibold tracking-tight text-slate-900 sm:text-lg">Delivery exceptions</h1>
+                  <h1 className="text-[15px] font-semibold tracking-tight text-slate-900 sm:text-base">Delivery exceptions</h1>
                   <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-900">
                     Sandbox Demo (no login)
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-500 sm:text-xs">
-                  Failed COD deliveries awaiting simulated customer reply, TMS confirmation, or ops review.
+                <p className="truncate text-[11px] text-slate-500">
+                  Failed COD deliveries awaiting simulated reply, TMS confirmation, or ops review.
                 </p>
               </div>
             </div>
 
-            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-              <button
-                onClick={() => setShowSystemStatus(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                title="Inspect verified health and runtime details"
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    systemOk === true ? 'bg-emerald-500' : systemOk === false ? 'bg-rose-500' : 'bg-slate-300'
-                  }`}
-                />
-                <span className="hidden sm:inline">System status</span>
-              </button>
+            <div className="flex w-full flex-wrap items-center justify-end gap-1.5 sm:w-auto">
+              {/* Quiet UI reload (clearly distinct from TMS fetch) */}
               <button
                 onClick={() => void fetchAll(true)}
                 disabled={refreshing}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                title="Reload stored cases in this view (does not poll the TMS)"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-200 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                Refresh cases
+                <span>Refresh view</span>
               </button>
+
+              {/* Secondary grouped sandbox & system tools */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-expanded={showToolsMenu}
+                  aria-haspopup="menu"
+                  onClick={() => setShowToolsMenu((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      systemOk === true ? 'bg-teal-500' : systemOk === false ? 'bg-rose-500' : 'bg-slate-300'
+                    }`}
+                  />
+                  <span>Sandbox tools</span>
+                  <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition ${showToolsMenu ? 'rotate-180' : ''}`} />
+                </button>
+                {showToolsMenu && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Close tools menu"
+                      className="fixed inset-0 z-30 cursor-default"
+                      onClick={() => setShowToolsMenu(false)}
+                    />
+                    <div
+                      role="menu"
+                      className="absolute right-0 z-40 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 text-xs shadow-lg motion-safe:animate-[dellosFadeIn_140ms_ease-out]"
+                    >
+                      <button
+                        role="menuitem"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setShowCreateTestModal(true);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-slate-800 hover:bg-teal-50 hover:text-teal-900"
+                      >
+                        <Plus className="h-3.5 w-3.5 text-teal-600" />
+                        <span>
+                          <span className="block">Create test case</span>
+                          <span className="block text-[10px] font-normal text-slate-500">New synthetic sandbox NDR</span>
+                        </span>
+                      </button>
+                      <button
+                        role="menuitem"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          void fetchBrands();
+                          setShowBrandModal(true);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-slate-800 hover:bg-slate-50"
+                      >
+                        <Settings2 className="h-3.5 w-3.5 text-slate-500" />
+                        <span>
+                          <span className="block">Brand rules</span>
+                          <span className="block text-[10px] font-normal text-slate-500">Tone, languages, allowed actions</span>
+                        </span>
+                      </button>
+                      <button
+                        role="menuitem"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setShowSystemStatus(true);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-slate-800 hover:bg-slate-50"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Activity className="h-3.5 w-3.5 text-slate-500" />
+                          <span>
+                            <span className="block">System status</span>
+                            <span className="block text-[10px] font-normal text-slate-500">Redis, rate limit, model mode</span>
+                          </span>
+                        </span>
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            systemOk === true ? 'bg-teal-500' : systemOk === false ? 'bg-rose-500' : 'bg-slate-300'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Primary operational action: polls live TMS API */}
               <button
                 onClick={() => {
                   setPollError(null);
                   setShowPollModal(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                title="Poll open NDRs from the live TMS API"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-1"
               >
-                Fetch from TMS
-              </button>
-              <button
-                onClick={() => setShowCreateTestModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm shadow-teal-600/20 transition hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
-              >
-                <Plus className="h-3.5 w-3.5" /> Create test case
+                <span>Fetch from TMS</span>
               </button>
             </div>
           </div>
@@ -750,10 +826,10 @@ export default function DeliveryExceptionsPage() {
           </div>
         )}
 
-        <main className="mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-4 overflow-x-hidden px-4 py-5 sm:px-6">
+        <main className="mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-3 overflow-x-hidden px-4 py-3.5 sm:px-5">
           {/* Disconnected / Load Error Banner */}
           {loadError && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
               <div className="flex items-center gap-2">
                 <WifiOff className="h-4 w-4 shrink-0" />
                 <span>
@@ -769,8 +845,8 @@ export default function DeliveryExceptionsPage() {
             </div>
           )}
 
-          {/* 4 Required KPI Cards */}
-          <section aria-label="Operations metrics" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {/* 4 Required KPI Cards — compact, zero truncation */}
+          <section aria-label="Operations metrics" className="grid grid-cols-2 gap-2.5 xl:grid-cols-4">
             <KpiCard
               label="Contacted"
               value={
@@ -782,11 +858,11 @@ export default function DeliveryExceptionsPage() {
               }
               meta={
                 metrics && metrics.contacted_pct !== null
-                  ? `${metrics.contacted_pct}% have ≥1 simulated outbound message`
-                  : 'No cases in queue'
+                  ? `${metrics.contacted_pct}% simulated outbound`
+                  : 'No cases yet'
               }
               definition="Cases with at least one simulated outbound agent or operator message (not verified WhatsApp delivery)."
-              icon={<Send className="h-4 w-4 text-sky-700" />}
+              icon={<Send className="h-3.5 w-3.5 text-sky-700" />}
               accent="sky"
             />
             <KpiCard
@@ -794,11 +870,11 @@ export default function DeliveryExceptionsPage() {
               value={metrics ? `${metrics.resolved_count}` : '—'}
               meta={
                 metrics
-                  ? `${metrics.tms_confirmed_count} TMS action${metrics.tms_confirmed_count === 1 ? '' : 's'} confirmed`
+                  ? `${metrics.tms_confirmed_count} TMS confirmed`
                   : '—'
               }
               definition="Conversation reached a terminal state (TMS update confirmed, opted out, or closed politely)."
-              icon={<CheckCircle2 className="h-4 w-4 text-teal-700" />}
+              icon={<CheckCircle2 className="h-3.5 w-3.5 text-teal-700" />}
               accent="teal"
             />
             <KpiCard
@@ -806,11 +882,11 @@ export default function DeliveryExceptionsPage() {
               value={metrics?.delivery_data_available ? `${metrics.rescued_pct}%` : 'Unavailable'}
               meta={
                 metrics?.delivery_data_available
-                  ? 'Delivered ÷ shipments with POD'
-                  : 'Final delivery (POD) data unavailable'
+                  ? 'Delivered ÷ with POD'
+                  : 'POD feed unavailable'
               }
               definition="Actual delivered shipments divided by shipments with final POD status. Reschedules are never counted as delivered."
-              icon={<AlertCircle className="h-4 w-4 text-slate-500" />}
+              icon={<AlertCircle className="h-3.5 w-3.5 text-slate-500" />}
               accent="muted"
               muted={!metrics?.delivery_data_available}
             />
@@ -823,17 +899,17 @@ export default function DeliveryExceptionsPage() {
               }
               meta={
                 metrics && metrics.avg_time_to_resolve_minutes !== null
-                  ? `Median (avg ${metrics.avg_time_to_resolve_minutes} min)`
+                  ? `Median (avg ${metrics.avg_time_to_resolve_minutes}m)`
                   : 'No resolved cases yet'
               }
               definition="Median minutes from case creation until conversation reached a terminal resolution."
-              icon={<Clock className="h-4 w-4 text-indigo-700" />}
+              icon={<Clock className="h-3.5 w-3.5 text-[#0f1f3d]" />}
               accent="navy"
             />
           </section>
 
-          {/* Hero Connected Recovery Flow + Compact Clickable Donut Chart */}
-          <section className="grid grid-cols-1 gap-4 xl:grid-cols-12" aria-label="Recovery pipeline and issue breakdown">
+          {/* Compact Cohesive Recovery Flow + Clickable Donut Chart */}
+          <section className="grid grid-cols-1 gap-3 xl:grid-cols-12" aria-label="Recovery pipeline and issue breakdown">
             <RecoveryFlowHero
               counts={stageCounts}
               total={allCases.length}
@@ -852,9 +928,9 @@ export default function DeliveryExceptionsPage() {
           </section>
 
           {/* Primary Queue Workspace */}
-          <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200/80 bg-white dellos-card">
+          <section className="min-w-0 overflow-hidden rounded-xl border border-slate-200/90 bg-white dellos-card">
             {/* Tabs backed by real case states */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 pt-2">
               <div className="flex gap-1 overflow-x-auto" role="tablist" aria-label="Case queue tabs">
                 {(
                   [
@@ -871,9 +947,9 @@ export default function DeliveryExceptionsPage() {
                       role="tab"
                       aria-selected={active}
                       onClick={() => setTab(t.key)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 pb-2.5 pt-1 text-xs font-medium transition ${
+                      className={`inline-flex shrink-0 items-center gap-1 border-b-2 px-2 pb-2 pt-1 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 sm:gap-1.5 sm:px-3 sm:text-xs ${
                         active
-                          ? 'border-slate-900 text-slate-900'
+                          ? 'border-teal-600 text-slate-900'
                           : 'border-transparent text-slate-500 hover:text-slate-800'
                       }`}
                     >
@@ -881,9 +957,9 @@ export default function DeliveryExceptionsPage() {
                       <span
                         className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
                           t.warn
-                            ? 'bg-amber-100 text-amber-900'
+                            ? 'bg-rose-100 text-rose-800'
                             : active
-                              ? 'bg-slate-900 text-white'
+                              ? 'bg-[#0f1f3d] text-white'
                               : 'bg-slate-100 text-slate-600'
                         }`}
                       >
@@ -894,20 +970,20 @@ export default function DeliveryExceptionsPage() {
                 })}
               </div>
 
-              <span className="pb-2 text-[11px] text-slate-400">
+              <span className="pb-1.5 text-[11px] text-slate-400">
                 Auto-refreshes every 10s
               </span>
             </div>
 
             {/* Search & Filters */}
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
-              <div className="relative w-full min-w-0 flex-1 sm:min-w-[210px]">
+              <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[210px] sm:flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
                 <input
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
                   placeholder="Search by AWB, NDR ID, customer, brand, or city"
-                  className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs outline-none focus:border-slate-400"
+                  className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs outline-none focus:border-teal-500"
                 />
               </div>
               <select
@@ -1029,7 +1105,7 @@ export default function DeliveryExceptionsPage() {
                         <th className="px-4 py-2.5 text-right">Details</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody key={filterKey} className="divide-y divide-slate-100 motion-safe:animate-[dellosFadeIn_180ms_ease-out]">
                       {filteredCases.map((c) => {
                         const st = STATUS_META[c.status] || { label: c.status, cls: 'bg-slate-100 text-slate-700 border-slate-200' };
                         const lastMsg = getLatestCustomerMessage(c);
@@ -1038,20 +1114,28 @@ export default function DeliveryExceptionsPage() {
                         return (
                           <tr
                             key={c.conversation_id}
+                            tabIndex={0}
                             onClick={() => {
                               setSelectedId(c.conversation_id);
                               setDetailTab('conversation');
                             }}
-                            className={`cursor-pointer transition ${
-                              active ? 'bg-slate-100/80' : 'hover:bg-slate-50'
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedId(c.conversation_id);
+                                setDetailTab('conversation');
+                              }
+                            }}
+                            className={`cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500 ${
+                              active ? 'bg-teal-50/50 shadow-[inset_3px_0_0_#0d9488]' : 'hover:bg-slate-50'
                             }`}
                           >
-                            <td className="px-4 py-3 align-top">
+                            <td className="px-4 py-2.5 align-top">
                               <div className="flex items-center gap-1.5">
                                 <code className="font-mono text-xs font-semibold text-slate-900">{c.awb}</code>
                                 {c.human_takeover && (
                                   <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
-                                    Human takeover
+                                    Takeover
                                   </span>
                                 )}
                               </div>
@@ -1059,7 +1143,7 @@ export default function DeliveryExceptionsPage() {
                                 {c.brand} · {c.address?.city || '—'} · Attempt #{c.attempt_no}
                               </div>
                             </td>
-                            <td className="px-4 py-3 align-top">
+                            <td className="px-4 py-2.5 align-top">
                               <div className="font-medium text-slate-800">
                                 {REASON_LABELS[c.reason_code] || c.reason_code}
                               </div>
@@ -1067,7 +1151,7 @@ export default function DeliveryExceptionsPage() {
                                 {c.payment_mode} · ₹{c.cod_amount} · {LANG_LABELS[c.language] || c.language}
                               </div>
                             </td>
-                            <td className="max-w-[260px] px-4 py-3 align-top">
+                            <td className="max-w-[260px] px-4 py-2.5 align-top">
                               {lastMsg ? (
                                 <>
                                   <p className="line-clamp-2 text-slate-700">&ldquo;{lastMsg.text}&rdquo;</p>
@@ -1077,12 +1161,12 @@ export default function DeliveryExceptionsPage() {
                                 <span className="text-slate-400">No reply yet</span>
                               )}
                             </td>
-                            <td className="px-4 py-3 align-top">
+                            <td className="px-4 py-2.5 align-top">
                               <span className={`inline-flex whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${st.cls}`}>
                                 {st.label}
                               </span>
                             </td>
-                            <td className="max-w-[220px] px-4 py-3 align-top">
+                            <td className="max-w-[220px] px-4 py-2.5 align-top">
                               <p className="line-clamp-2 text-slate-700">
                                 {c.next_recommended_action || '—'}
                               </p>
@@ -1092,14 +1176,14 @@ export default function DeliveryExceptionsPage() {
                                 </p>
                               )}
                             </td>
-                            <td className="px-4 py-3 text-right align-top">
+                            <td className="px-4 py-2.5 text-right align-top">
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setSelectedId(c.conversation_id);
                                   setDetailTab('conversation');
                                 }}
-                                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:border-teal-300 hover:bg-teal-50 hover:text-teal-900"
                               >
                                 View
                               </button>
@@ -1112,7 +1196,7 @@ export default function DeliveryExceptionsPage() {
                 </div>
 
                 {/* Mobile Stacked Cards */}
-                <div className="divide-y divide-slate-100 md:hidden">
+                <div key={filterKey} className="divide-y divide-slate-100 motion-safe:animate-[dellosFadeIn_180ms_ease-out] md:hidden">
                   {filteredCases.map((c) => {
                     const st = STATUS_META[c.status] || { label: c.status, cls: 'bg-slate-100 text-slate-700 border-slate-200' };
                     const lastMsg = getLatestCustomerMessage(c);
@@ -1159,7 +1243,7 @@ export default function DeliveryExceptionsPage() {
       {selected && (
         <div className="fixed inset-0 z-40 flex justify-end">
           <button
-            className="flex-1 bg-slate-900/25"
+            className="flex-1 bg-slate-900/30 motion-safe:animate-[dellosBackdropIn_160ms_ease-out]"
             onClick={() => setSelectedId(null)}
             aria-label="Close case panel"
           />
@@ -1167,10 +1251,10 @@ export default function DeliveryExceptionsPage() {
             role="dialog"
             aria-modal="true"
             aria-label={`Case details for ${selected.awb}`}
-            className="flex h-full w-full max-w-[560px] flex-col border-l border-slate-200 bg-white shadow-2xl motion-safe:animate-[dellosSlideIn_180ms_ease-out]"
+            className="flex h-full w-full max-w-[560px] flex-col border-l border-slate-200 bg-white shadow-2xl motion-safe:animate-[dellosSlideIn_200ms_ease-out]"
           >
             {/* Drawer Header */}
-            <div className="dellos-command-grid flex items-start justify-between gap-3 border-b border-white/10 px-5 py-4 text-white">
+            <div className="dellos-navy-surface flex items-start justify-between gap-3 border-b border-white/10 px-5 py-3.5 text-white">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <code className="rounded bg-white/10 px-2 py-0.5 font-mono text-sm font-semibold text-white ring-1 ring-white/15">
@@ -1269,14 +1353,14 @@ export default function DeliveryExceptionsPage() {
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
                     <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Rule validation</div>
-                    <div className={`mt-0.5 font-medium ${validation.tone === 'ok' ? 'text-emerald-800' : validation.tone === 'warn' ? 'text-amber-800' : 'text-slate-600'}`}>
+                    <div className={`mt-0.5 font-medium ${validation.tone === 'ok' ? 'text-teal-800' : validation.tone === 'warn' ? 'text-amber-800' : 'text-slate-600'}`}>
                       {validation.label}
                     </div>
                   </div>
                   <div
                     className={`rounded-lg border p-2.5 ${
                       tms.tone === 'ok'
-                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                        ? 'border-teal-200 bg-teal-50/70 text-teal-900'
                         : tms.tone === 'err'
                           ? 'border-rose-200 bg-rose-50/70 text-rose-900'
                           : tms.tone === 'warn'
@@ -1287,17 +1371,13 @@ export default function DeliveryExceptionsPage() {
                     <div className="text-[10px] font-semibold uppercase tracking-wide opacity-75">TMS action status</div>
                     <div className="mt-0.5 font-medium">{tms.label}</div>
                   </div>
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 sm:col-span-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Next action</div>
-                        <div className="mt-0.5 text-slate-800">{selected.next_recommended_action || '—'}</div>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Resolution source</div>
-                        <div className="mt-0.5 text-[11px] font-medium text-slate-700">{deriveResolutionSource(selected)}</div>
-                      </div>
-                    </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Resolution source</div>
+                    <div className="mt-0.5 font-medium text-slate-800">{deriveResolutionSource(selected)}</div>
+                  </div>
+                  <div className="rounded-lg border border-teal-200/70 bg-teal-50/40 p-2.5 sm:col-span-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-teal-800">Next action</div>
+                    <div className="mt-0.5 font-medium text-slate-900">{selected.next_recommended_action || '—'}</div>
                   </div>
                 </div>
               );
@@ -1751,16 +1831,16 @@ function KpiCard({
   muted?: boolean;
   accent?: 'sky' | 'teal' | 'amber' | 'navy' | 'muted';
 }) {
-  const topBar =
+  const accentBorder =
     accent === 'sky'
-      ? 'bg-sky-500'
+      ? 'border-l-sky-500'
       : accent === 'teal'
-        ? 'bg-teal-500'
+        ? 'border-l-teal-500'
         : accent === 'amber'
-          ? 'bg-amber-500'
+          ? 'border-l-amber-500'
           : accent === 'navy'
-            ? 'bg-[#0b162c]'
-            : 'bg-slate-300';
+            ? 'border-l-[#0f1f3d]'
+            : 'border-l-slate-300';
   const iconWell =
     accent === 'sky'
       ? 'bg-sky-50 ring-sky-200/70'
@@ -1769,25 +1849,32 @@ function KpiCard({
         : accent === 'amber'
           ? 'bg-amber-50 ring-amber-200/70'
           : accent === 'navy'
-            ? 'bg-indigo-50 ring-indigo-200/70'
+            ? 'bg-slate-100 ring-slate-200'
             : 'bg-slate-100 ring-slate-200';
   return (
     <div
-      className="dellos-card relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-4 transition motion-safe:duration-200 hover:-translate-y-0.5 hover:border-slate-300"
-      title={definition}
+      className={`dellos-card flex items-center justify-between gap-3 rounded-xl border border-slate-200/90 border-l-[3px] bg-white px-3.5 py-2.5 transition motion-safe:duration-200 hover:-translate-y-px hover:border-slate-300 ${accentBorder}`}
     >
-      <div className={`absolute inset-x-0 top-0 h-[3px] ${topBar}`} />
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-slate-600">{label}</span>
-        <span className={`flex h-8 w-8 items-center justify-center rounded-xl ring-1 ${iconWell}`}>
-          {icon}
-        </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-slate-600">{label}</span>
+          <button
+            type="button"
+            title={definition}
+            aria-label={`${label} definition: ${definition}`}
+            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+          >
+            <Info className="h-3 w-3" />
+          </button>
+        </div>
+        <div className={`mt-0.5 text-xl font-bold leading-tight tracking-tight tabular-nums ${muted ? 'text-slate-500' : 'text-[#0f1f3d]'}`}>
+          {value}
+        </div>
+        <div className="mt-0.5 truncate text-[11px] text-slate-500">{meta}</div>
       </div>
-      <div className={`mt-2 text-2xl font-bold tracking-tight tabular-nums ${muted ? 'text-slate-500' : 'text-[#0b162c]'}`}>
-        {value}
-      </div>
-      <div className="mt-1 text-[11px] font-medium text-slate-600">{meta}</div>
-      <p className="mt-1.5 line-clamp-2 text-[10px] leading-snug text-slate-400">{definition}</p>
+      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1 ${iconWell}`}>
+        {icon}
+      </span>
     </div>
   );
 }

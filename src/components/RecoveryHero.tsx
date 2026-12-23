@@ -1,5 +1,6 @@
 'use client';
 
+import { Fragment } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -14,54 +15,106 @@ const STAGE_THEME: Record<
   RecoveryStageKey,
   {
     icon: React.ComponentType<{ className?: string }>;
-    accentText: string;
-    iconBg: string;
-    activeRing: string;
-    glowBg: string;
+    iconWell: string;
+    activeCard: string;
+    idleCard: string;
+    barColor: string;
+    arrowColor: string;
+    countText: string;
+    subText: string;
     sublabel: string;
   }
 > = {
   failed_delivery: {
     icon: PackageX,
-    accentText: 'text-sky-300',
-    iconBg: 'bg-sky-400/15 text-sky-300 ring-sky-400/30',
-    activeRing: 'ring-2 ring-sky-400 border-sky-400/80 bg-sky-400/15',
-    glowBg: 'from-sky-500/15 to-transparent',
-    sublabel: 'Ingested NDRs',
+    iconWell: 'bg-slate-100 text-slate-700 ring-slate-200',
+    activeCard: 'border-slate-800 bg-slate-50 ring-2 ring-slate-800/20 shadow-sm dellos-select-pop',
+    idleCard: 'border-slate-200/90 bg-white hover:border-slate-300 hover:bg-slate-50/80',
+    barColor: 'bg-slate-600',
+    arrowColor: '#64748b',
+    countText: 'text-slate-900',
+    subText: 'text-slate-500',
+    sublabel: 'Ingested',
   },
   simulated_outreach: {
     icon: Send,
-    accentText: 'text-cyan-300',
-    iconBg: 'bg-cyan-400/15 text-cyan-300 ring-cyan-400/30',
-    activeRing: 'ring-2 ring-cyan-400 border-cyan-400/80 bg-cyan-400/15',
-    glowBg: 'from-cyan-500/15 to-transparent',
-    sublabel: 'Sim outbound',
+    iconWell: 'bg-sky-50 text-sky-700 ring-sky-200/80',
+    activeCard: 'border-sky-600 bg-sky-50/70 ring-2 ring-sky-500/25 shadow-sm dellos-select-pop',
+    idleCard: 'border-slate-200/90 bg-white hover:border-sky-300 hover:bg-sky-50/40',
+    barColor: 'bg-sky-500',
+    arrowColor: '#0284c7',
+    countText: 'text-slate-900',
+    subText: 'text-sky-700',
+    sublabel: 'Sim msg',
   },
   customer_replied: {
     icon: MessageSquareText,
-    accentText: 'text-amber-300',
-    iconBg: 'bg-amber-400/15 text-amber-300 ring-amber-400/30',
-    activeRing: 'ring-2 ring-amber-400 border-amber-400/80 bg-amber-400/15',
-    glowBg: 'from-amber-500/15 to-transparent',
-    sublabel: 'Recorded replies',
+    iconWell: 'bg-amber-50 text-amber-700 ring-amber-200/80',
+    activeCard: 'border-amber-500 bg-amber-50/70 ring-2 ring-amber-500/25 shadow-sm dellos-select-pop',
+    idleCard: 'border-slate-200/90 bg-white hover:border-amber-300 hover:bg-amber-50/40',
+    barColor: 'bg-amber-500',
+    arrowColor: '#d97706',
+    countText: 'text-slate-900',
+    subText: 'text-amber-700',
+    sublabel: 'Replied',
   },
   tms_confirmed: {
     icon: CheckCircle2,
-    accentText: 'text-teal-300',
-    iconBg: 'bg-teal-400/15 text-teal-300 ring-teal-400/30',
-    activeRing: 'ring-2 ring-teal-300 border-teal-300 bg-teal-400/20',
-    glowBg: 'from-teal-400/20 to-transparent',
-    sublabel: 'Not delivered',
+    iconWell: 'bg-teal-50 text-teal-700 ring-teal-200/80',
+    activeCard: 'border-teal-600 bg-teal-50/70 ring-2 ring-teal-500/25 shadow-sm dellos-select-pop',
+    idleCard: 'border-slate-200/90 bg-white hover:border-teal-300 hover:bg-teal-50/40',
+    barColor: 'bg-teal-500',
+    arrowColor: '#0d9488',
+    countText: 'text-teal-900',
+    subText: 'text-teal-700',
+    sublabel: '≠ delivered',
   },
   needs_attention: {
     icon: AlertTriangle,
-    accentText: 'text-rose-300',
-    iconBg: 'bg-rose-400/15 text-rose-300 ring-rose-400/30',
-    activeRing: 'ring-2 ring-rose-400 border-rose-400 bg-rose-500/20',
-    glowBg: 'from-rose-500/20 to-transparent',
+    iconWell: 'bg-rose-50 text-rose-700 ring-rose-200/80',
+    activeCard: 'border-rose-600 bg-rose-50 ring-2 ring-rose-500/25 shadow-sm dellos-select-pop',
+    idleCard: 'border-rose-200 bg-rose-50/45 hover:border-rose-300 hover:bg-rose-50/80',
+    barColor: 'bg-rose-500',
+    arrowColor: '#e11d48',
+    countText: 'text-rose-900',
+    subText: 'text-rose-700',
     sublabel: 'Ops / dispute',
   },
 };
+
+const LINEAR_STAGES: RecoveryStageKey[] = [
+  'failed_delivery',
+  'simulated_outreach',
+  'customer_replied',
+  'tms_confirmed',
+];
+
+function FlowConnector({ active, color }: { active: boolean; color: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 28 16"
+      className="hidden h-4 w-5 shrink-0 xl:block"
+      fill="none"
+    >
+      <path
+        d="M 1 8 H 21"
+        stroke={active ? color : '#cbd5e1'}
+        strokeWidth="1.75"
+        strokeDasharray="4 4"
+        strokeLinecap="round"
+        className={active ? 'dellos-flow-active' : undefined}
+      />
+      <path
+        d="M 18 4 L 23 8 L 18 12"
+        stroke={active ? color : '#cbd5e1'}
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 export function RecoveryFlowHero({
   counts,
@@ -78,13 +131,12 @@ export function RecoveryFlowHero({
 }) {
   const activeMeta = RECOVERY_STAGES.find((s) => s.key === activeStage);
 
-  const renderNode = (stageKey: RecoveryStageKey, isBranch = false) => {
+  const renderStageButton = (stageKey: RecoveryStageKey, isException = false) => {
     const meta = RECOVERY_STAGES.find((s) => s.key === stageKey)!;
     const theme = STAGE_THEME[stageKey];
     const Icon = theme.icon;
     const count = counts[stageKey] ?? 0;
     const active = activeStage === stageKey;
-    const isEmpty = total === 0;
     const pct = total > 0 ? Math.round((count / total) * 100) : null;
 
     return (
@@ -94,47 +146,56 @@ export function RecoveryFlowHero({
         aria-pressed={active}
         title={meta.definition}
         onClick={() => onSelectStage(active ? null : stageKey)}
-        className={`group relative overflow-hidden rounded-xl border p-3.5 text-left backdrop-blur-xs transition motion-safe:duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300 ${
+        className={`group flex min-w-0 flex-1 flex-col justify-between rounded-xl border px-3 py-2.5 text-left transition motion-safe:duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
           active
-            ? theme.activeRing
-            : isBranch && count > 0
-              ? 'border-rose-400/45 bg-rose-950/35 hover:border-rose-400/75 hover:bg-rose-950/50'
-              : count > 0
-                ? 'border-white/15 bg-white/[0.06] hover:-translate-y-0.5 hover:border-white/30 hover:bg-white/[0.11]'
-                : 'border-white/10 bg-white/[0.03] opacity-75 hover:border-white/20 hover:opacity-100'
-        }`}
+            ? theme.activeCard
+            : isException && count === 0
+              ? 'border-dashed border-slate-200 bg-slate-50/70 hover:border-slate-300'
+              : theme.idleCard
+        } ${count === 0 && !active ? 'opacity-80' : ''}`}
       >
-        <div className={`pointer-events-none absolute inset-x-0 top-0 h-10 bg-gradient-to-b ${theme.glowBg} opacity-70`} />
-        <div className="relative flex items-start justify-between gap-2">
-          <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ring-1 ${theme.iconBg}`}>
+        <div className="flex items-center justify-between gap-1.5">
+          <span
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ring-1 ${
+              isException && count === 0 && !active
+                ? 'bg-slate-100 text-slate-500 ring-slate-200'
+                : theme.iconWell
+            }`}
+          >
             <Icon className="h-3.5 w-3.5" />
-          </div>
+          </span>
           {pct !== null && (
-            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium tabular-nums text-slate-200">
+            <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-slate-600">
               {pct}%
             </span>
           )}
         </div>
-        <div className="relative mt-3">
-          <div className="text-[11px] font-medium leading-tight text-slate-200">{meta.label}</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className={`text-2xl font-semibold leading-none tracking-tight tabular-nums ${isEmpty ? 'text-slate-400' : 'text-white'}`}>
+
+        <div className="mt-2">
+          <div className="truncate text-[11px] font-medium text-slate-600">
+            {isException ? 'Needs attention' : meta.shortLabel}
+          </div>
+          <div className="mt-0.5 flex items-baseline gap-1.5">
+            <span
+              className={`text-xl font-bold leading-none tracking-tight tabular-nums ${
+                total === 0 ? 'text-slate-400' : isException && count === 0 ? 'text-slate-500' : theme.countText
+              }`}
+            >
               {count}
             </span>
-            <span className={`text-[10px] font-medium ${theme.accentText}`}>{theme.sublabel}</span>
+            <span
+              className={`truncate text-[10px] font-medium ${
+                isException && count === 0 ? 'text-slate-400' : theme.subText
+              }`}
+            >
+              {isException && count === 0 ? 'None open' : theme.sublabel}
+            </span>
           </div>
         </div>
-        <div className="relative mt-2.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
+
+        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-slate-100">
           <div
-            className={`h-full rounded-full motion-safe:transition-[width] motion-safe:duration-500 ${
-              stageKey === 'tms_confirmed'
-                ? 'bg-teal-400'
-                : stageKey === 'needs_attention'
-                  ? 'bg-rose-400'
-                  : stageKey === 'customer_replied'
-                    ? 'bg-amber-400'
-                    : 'bg-sky-400'
-            }`}
+            className={`h-full rounded-full motion-safe:transition-[width] motion-safe:duration-500 ${theme.barColor}`}
             style={{ width: total > 0 && count > 0 ? `${Math.max(8, pct ?? 0)}%` : '0%' }}
           />
         </div>
@@ -142,116 +203,67 @@ export function RecoveryFlowHero({
     );
   };
 
-  // Connector lines animate ONLY when upstream stage has real cases (>0).
-  const flow1 = counts.failed_delivery > 0 && counts.simulated_outreach > 0;
-  const flow2 = counts.simulated_outreach > 0 && counts.customer_replied > 0;
-  const flow3 = counts.customer_replied > 0 && counts.tms_confirmed > 0;
-  const flowAttn = counts.needs_attention > 0;
-
   return (
-    <div className="dellos-command-grid relative overflow-hidden rounded-2xl border border-[#1d3357] p-5 text-white shadow-[0_16px_40px_-20px_rgba(11,22,44,0.65)] xl:col-span-8">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold tracking-tight text-white">Recovery flow</h2>
-            <span className="rounded-full border border-teal-400/30 bg-teal-400/10 px-2 py-0.5 text-[10px] font-medium text-teal-200">
-              {total === 0 ? 'Waiting for cases' : `${total} active record${total === 1 ? '' : 's'}`}
-            </span>
-          </div>
-          <p className="mt-1 text-[11px] text-slate-300/90">
-            Click any stage to filter the queue below. Stages may overlap — TMS-confirmed does not mean delivered.
-          </p>
+    <div className="dellos-card flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white px-4 py-3.5 xl:col-span-8">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <h2 className="text-[13px] font-semibold tracking-tight text-slate-900">Recovery flow</h2>
+          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-slate-700">
+            {total === 0 ? '0 cases' : `${total} case${total === 1 ? '' : 's'}`}
+          </span>
+          <span className="text-[11px] text-slate-500">
+            Click a stage to filter · Overlapping counts · TMS confirmed ≠ delivered
+          </span>
         </div>
 
         {activeMeta && (
           <button
             type="button"
             onClick={() => onSelectStage(null)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300"
+            className="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-800 transition hover:bg-teal-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
           >
-            <span>Filtered: {activeMeta.label}</span>
+            <span>Stage: {activeMeta.shortLabel}</span>
             <X className="h-3 w-3" />
           </button>
         )}
       </div>
 
       {loading ? (
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-28 animate-pulse rounded-xl bg-white/10" />
+        <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="h-[88px] animate-pulse rounded-xl bg-slate-100" />
           ))}
         </div>
       ) : (
-        <div className="mt-5 space-y-3">
-          {/* Primary horizontal 4-stage pipeline with animated SVG connector paths */}
-          <div className="relative">
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 800 40"
-              preserveAspectRatio="none"
-              className="pointer-events-none hidden h-5 w-full md:block"
-            >
-              <path
-                d="M 100 20 C 160 20, 240 20, 300 20"
-                fill="none"
-                stroke={flow1 ? '#38bdf8' : 'rgba(148,163,184,0.28)'}
-                strokeWidth="2"
-                strokeDasharray="6 6"
-                className={flow1 ? 'dellos-flow-active' : undefined}
-              />
-              <path
-                d="M 300 20 C 360 20, 440 20, 500 20"
-                fill="none"
-                stroke={flow2 ? '#fbbf24' : 'rgba(148,163,184,0.28)'}
-                strokeWidth="2"
-                strokeDasharray="6 6"
-                className={flow2 ? 'dellos-flow-active' : undefined}
-              />
-              <path
-                d="M 500 20 C 560 20, 640 20, 700 20"
-                fill="none"
-                stroke={flow3 ? '#2dd4bf' : 'rgba(148,163,184,0.28)'}
-                strokeWidth="2"
-                strokeDasharray="6 6"
-                className={flow3 ? 'dellos-flow-active' : undefined}
-              />
-              <circle cx="100" cy="20" r="3.5" fill={counts.failed_delivery > 0 ? '#38bdf8' : '#475569'} />
-              <circle cx="300" cy="20" r="3.5" fill={counts.simulated_outreach > 0 ? '#22d3ee' : '#475569'} />
-              <circle cx="500" cy="20" r="3.5" fill={counts.customer_replied > 0 ? '#fbbf24' : '#475569'} />
-              <circle cx="700" cy="20" r="3.5" fill={counts.tms_confirmed > 0 ? '#2dd4bf' : '#475569'} />
-            </svg>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-4">
-              {renderNode('failed_delivery')}
-              {renderNode('simulated_outreach')}
-              {renderNode('customer_replied')}
-              {renderNode('tms_confirmed')}
-            </div>
+        <div className="mt-3 flex flex-col gap-2.5 xl:flex-row xl:items-stretch">
+          {/* 4-step primary recovery pipeline */}
+          <div className="grid min-w-0 flex-1 grid-cols-2 gap-2 sm:grid-cols-4 xl:flex xl:items-center xl:gap-1.5">
+            {LINEAR_STAGES.map((stageKey, idx) => {
+              const prevKey = idx > 0 ? LINEAR_STAGES[idx - 1] : null;
+              const isLinkActive = prevKey ? counts[prevKey] > 0 && counts[stageKey] > 0 : false;
+              return (
+                <Fragment key={stageKey}>
+                  {idx > 0 && (
+                    <FlowConnector
+                      active={isLinkActive}
+                      color={STAGE_THEME[stageKey].arrowColor}
+                    />
+                  )}
+                  {renderStageButton(stageKey)}
+                </Fragment>
+              );
+            })}
           </div>
 
-          {/* Escalation branch into Needs attention */}
-          <div className="grid grid-cols-1 items-center gap-3 md:grid-cols-12">
-            <div className="hidden items-center gap-2 pl-4 text-[11px] text-slate-300/80 md:col-span-7 md:flex">
-              <svg aria-hidden="true" viewBox="0 0 180 28" className="h-7 w-44 shrink-0">
-                <path
-                  d="M 8 2 C 8 22, 80 18, 174 18"
-                  fill="none"
-                  stroke={flowAttn ? '#fb7185' : 'rgba(148,163,184,0.28)'}
-                  strokeWidth="2"
-                  strokeDasharray="5 5"
-                  className={flowAttn ? 'dellos-flow-active' : undefined}
-                />
-                <circle cx="174" cy="18" r="3.5" fill={flowAttn ? '#fb7185' : '#475569'} />
-              </svg>
-              <span>
-                {total === 0
-                  ? 'No data yet — use Fetch from TMS or Create test case to populate the flow.'
-                  : flowAttn
-                    ? 'Disputes, uncertain writes, handoffs, or human takeover route here.'
-                    : 'No cases currently require manual escalation.'}
-              </span>
+          {/* Exception branch: Needs attention (non-linear) */}
+          <div className="flex items-stretch gap-2 xl:w-[158px] xl:shrink-0 xl:border-l xl:border-dashed xl:border-slate-200 xl:pl-2.5">
+            <div className="flex w-full flex-col">
+              <div className="mb-1 hidden items-center gap-1 text-[9px] font-semibold uppercase tracking-wider text-rose-600 xl:flex">
+                <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                Exception branch
+              </div>
+              {renderStageButton('needs_attention', true)}
             </div>
-            <div className="md:col-span-5">{renderNode('needs_attention', true)}</div>
           </div>
         </div>
       )}
@@ -259,7 +271,7 @@ export function RecoveryFlowHero({
   );
 }
 
-const DONUT_COLORS = ['#0d9488', '#0284c7', '#d97706', '#e11d48', '#475569'];
+const DONUT_COLORS = ['#0d9488', '#0284c7', '#d97706', '#e11d48', '#64748b'];
 
 export function IssuesDonutCard({
   items,
@@ -276,18 +288,18 @@ export function IssuesDonutCard({
   reasonLabels: Record<string, string>;
   onSelectReason: (reason: string) => void;
 }) {
-  const radius = 52;
+  const radius = 40;
   const circumference = 2 * Math.PI * radius;
   let offsetAcc = 0;
 
   const activeItem = items.find((i) => i.reason === activeReason);
 
   return (
-    <div className="dellos-card flex flex-col rounded-2xl border border-slate-200/80 bg-white p-5 xl:col-span-4">
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold tracking-tight text-slate-900">Delivery issues</h2>
-          <p className="mt-0.5 text-[11px] text-slate-500">Click a slice or label to filter.</p>
+    <div className="dellos-card flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white px-4 py-3.5 xl:col-span-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="text-[13px] font-semibold tracking-tight text-slate-900">Delivery issues</h2>
+          <span className="text-[11px] text-slate-500">Click to filter</span>
         </div>
         {activeReason && (
           <button
@@ -301,8 +313,8 @@ export function IssuesDonutCard({
       </div>
 
       {loading ? (
-        <div className="my-4 flex items-center gap-4">
-          <div className="h-28 w-28 shrink-0 animate-pulse rounded-full bg-slate-100" />
+        <div className="mt-3 flex items-center gap-4">
+          <div className="h-24 w-24 shrink-0 animate-pulse rounded-full bg-slate-100" />
           <div className="flex-1 space-y-2">
             {[1, 2, 3].map((i) => (
               <div key={i} className="h-4 animate-pulse rounded bg-slate-100" />
@@ -310,26 +322,28 @@ export function IssuesDonutCard({
           </div>
         </div>
       ) : items.length === 0 ? (
-        <div className="my-4 flex flex-col items-center justify-center gap-3 py-2 text-center">
-          <svg viewBox="0 0 140 140" className="h-28 w-28" aria-hidden="true">
-            <circle cx="70" cy="70" r={radius} fill="none" stroke="#e2e8f0" strokeWidth="14" strokeDasharray="5 5" />
-            <text x="70" y="67" textAnchor="middle" className="fill-slate-400 text-[18px] font-semibold">0</text>
-            <text x="70" y="83" textAnchor="middle" className="fill-slate-400 text-[10px]">No data yet</text>
+        <div className="mt-3 flex items-center gap-4 py-1">
+          <svg viewBox="0 0 110 110" className="h-[88px] w-[88px] shrink-0" aria-hidden="true">
+            <circle cx="55" cy="55" r={radius} fill="none" stroke="#e2e8f0" strokeWidth="11" strokeDasharray="4 4" />
+            <text x="55" y="53" textAnchor="middle" className="fill-slate-400 text-[16px] font-semibold">0</text>
+            <text x="55" y="67" textAnchor="middle" className="fill-slate-400 text-[9px]">No data</text>
           </svg>
-          <p className="text-[11px] text-slate-500">Issue distribution appears once NDR cases are loaded.</p>
+          <p className="text-[11px] leading-relaxed text-slate-500">
+            Issue breakdown appears once NDR cases are loaded from the TMS or sandbox.
+          </p>
         </div>
       ) : (
-        <div className="my-auto flex flex-col items-center gap-4 py-4 sm:flex-row">
+        <div className="mt-2.5 flex items-center gap-3.5">
           <svg
-            viewBox="0 0 140 140"
-            className="h-28 w-28 shrink-0"
+            viewBox="0 0 110 110"
+            className="h-[92px] w-[92px] shrink-0"
             role="img"
             aria-label="Delivery issue distribution donut chart"
           >
-            <circle cx="70" cy="70" r={radius} fill="none" stroke="#f1f5f9" strokeWidth="16" />
+            <circle cx="55" cy="55" r={radius} fill="none" stroke="#f1f5f9" strokeWidth="13" />
             {items.map((item, idx) => {
               const frac = total > 0 ? item.count / total : 0;
-              const segLen = Math.max(0, frac * circumference - (items.length > 1 ? 3 : 0));
+              const segLen = Math.max(0, frac * circumference - (items.length > 1 ? 2.5 : 0));
               const dashOffset = -offsetAcc;
               offsetAcc += frac * circumference;
               const color = DONUT_COLORS[idx % DONUT_COLORS.length];
@@ -338,33 +352,33 @@ export function IssuesDonutCard({
               return (
                 <circle
                   key={item.reason}
-                  cx="70"
-                  cy="70"
+                  cx="55"
+                  cy="55"
                   r={radius}
                   fill="none"
                   stroke={color}
-                  strokeWidth={isSelected ? 19 : 16}
+                  strokeWidth={isSelected ? 15.5 : 13}
                   strokeDasharray={`${segLen} ${circumference}`}
                   strokeDashoffset={dashOffset}
                   strokeLinecap="round"
-                  transform="rotate(-90 70 70)"
+                  transform="rotate(-90 55 55)"
                   onClick={() => onSelectReason(isSelected ? '' : item.reason)}
                   className="cursor-pointer motion-safe:transition-all motion-safe:duration-300"
-                  opacity={dimmed ? 0.28 : 1}
+                  opacity={dimmed ? 0.25 : 1}
                 >
                   <title>{`${reasonLabels[item.reason] || item.reason}: ${item.count} (${item.pct}%)`}</title>
                 </circle>
               );
             })}
-            <text x="70" y="66" textAnchor="middle" className="fill-slate-900 text-[22px] font-semibold tabular-nums">
+            <text x="55" y="53" textAnchor="middle" className="fill-slate-900 text-[18px] font-bold tabular-nums">
               {activeItem ? activeItem.count : total}
             </text>
-            <text x="70" y="83" textAnchor="middle" className="fill-slate-500 text-[10px] font-medium">
-              {activeItem ? `${activeItem.pct}% share` : total === 1 ? 'case' : 'cases'}
+            <text x="55" y="67" textAnchor="middle" className="fill-slate-500 text-[9px] font-medium">
+              {activeItem ? `${activeItem.pct}%` : total === 1 ? 'case' : 'cases'}
             </text>
           </svg>
 
-          <div className="w-full min-w-0 flex-1 space-y-1.5">
+          <div className="min-w-0 flex-1 space-y-0.5">
             {items.map((item, idx) => {
               const color = DONUT_COLORS[idx % DONUT_COLORS.length];
               const active = activeReason === item.reason;
@@ -374,13 +388,13 @@ export function IssuesDonutCard({
                   type="button"
                   aria-pressed={active}
                   onClick={() => onSelectReason(active ? '' : item.reason)}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
-                    active ? 'bg-slate-900 text-white' : 'hover:bg-slate-50'
+                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
+                    active ? 'bg-[#0f1f3d] text-white' : 'hover:bg-slate-50'
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-                    <span className={`font-medium leading-tight ${active ? 'text-white' : 'text-slate-700'}`}>
+                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+                    <span className={`truncate font-medium ${active ? 'text-white' : 'text-slate-700'}`}>
                       {reasonLabels[item.reason] || item.reason}
                     </span>
                   </span>
