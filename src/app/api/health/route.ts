@@ -24,6 +24,12 @@ export async function GET() {
       tms_poll_configured: Boolean(cfg.tmsApiKey),
       cron_secret_configured: Boolean(cfg.cronSecret),
       webhook_secret_configured: Boolean(cfg.webhookSecret),
+      ops_auth_configured: Boolean(cfg.opsAccessToken),
+      ops_auth_mode: cfg.opsAccessToken
+        ? 'protected'
+        : cfg.isVercelProd
+          ? 'unconfigured-prod-blocked'
+          : 'unconfigured-local',
       opt_out_send_confirmation: cfg.optOutSendConfirmation,
       reminder_delay_minutes: cfg.reminderDelayMinutes,
       ops_handoff_delay_minutes: cfg.opsHandoffDelayMinutes,

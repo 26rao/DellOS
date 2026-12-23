@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAppConfig } from '@/lib/config';
+import { appendChatCaseCookie, getOpsAuthStatus } from '@/lib/auth';
 import { createSandboxTenant, TmsClient } from '@/lib/tms-client';
 import { startConversationFromNdr } from '@/lib/orchestrator';
 import { sanitizeCase } from '@/lib/safety';
@@ -19,7 +20,9 @@ export async function POST(req: NextRequest) {
   }
 
   const cfg = getAppConfig();
-  let apiKey = body.tms_api_key?.trim() || cfg.tmsApiKey;
+  const isOps = getOpsAuthStatus(req).authenticated;
+  // Never let unauthenticated /chat visitors create NDRs on the server's configured TMS_API_KEY.
+  let apiKey = (isOps ? body.tms_api_key?.trim() || cfg.tmsApiKey : '') || '';
   let autoCreatedTenant = false;
 
   if (!apiKey) {
@@ -40,10 +43,15 @@ export async function POST(req: NextRequest) {
       tmsApiKey: apiKey,
       skipIfExists: false,
     });
-    return NextResponse.json({
+    const resp = NextResponse.json({
       case: sanitizeCase(res.caseRecord),
       auto_created_tenant: autoCreatedTenant,
     }, { status: 201 });
+    // Grant the creator access ONLY to this newly created simulated chat case.
+    if (!getOpsAuthStatus(req).authenticated) {
+      appendChatCaseCookie(req, resp, res.caseRecord.conversation_id);
+    }
+    return resp;
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 502 });
   }

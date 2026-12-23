@@ -4,12 +4,14 @@ import { MemoryStore, setStoreForTests } from '../src/lib/store';
 import { TmsClient, makeIdempotencyKey } from '../src/lib/tms-client';
 import {
   handleCustomerMessage,
+  pollTmsOpenNdrs,
   processCaseReminder,
   sendOperatorMessage,
   setHumanTakeover,
   startConversationFromNdr,
   startEvalConversation,
 } from '../src/lib/orchestrator';
+import { createOpsSessionToken, safeTokenEqual } from '../src/lib/auth';
 import {
   containsForbiddenPromise,
   isStopRequest,
@@ -653,4 +655,96 @@ test('Repeat reschedule in Tamil after English confirm prevents double-booking a
   assert.equal(postCount, 1);
   assert.equal(mismatch.caseRecord.status, 'NEEDS_ATTENTION');
   assert.ok(mismatch.caseRecord.timeline.some((e) => e.event === 'REATTEMPT_STATE_MISMATCH'));
+});
+
+test('pollTmsOpenNdrs paginates, deduplicates ndr_id, and triggers shared 30/min limiter', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const prevUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const prevTok = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const prevFetch = globalThis.fetch;
+  delete process.env.UPSTASH_REDIS_REST_URL;
+  delete process.env.UPSTASH_REDIS_REST_TOKEN;
+
+  const requestedPages: string[] = [];
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    const page = url.searchParams.get('page') || '1';
+    requestedPages.push(page);
+    if (page === '1') {
+      return new Response(
+        JSON.stringify({
+          data: [
+            makeNdr({ ndr_id: 'POLL_N1', awb: 'POLL_A1' }),
+            makeNdr({ ndr_id: 'POLL_N2', awb: 'POLL_A2' }),
+          ],
+          page: 1,
+          per_page: 2,
+          total: 3,
+          next_page: 2,
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        data: [
+          makeNdr({ ndr_id: 'POLL_N2', awb: 'POLL_A2' }), // duplicate across pages
+          makeNdr({ ndr_id: 'POLL_N3', awb: 'POLL_A3' }),
+        ],
+        page: 2,
+        per_page: 2,
+        total: 3,
+        next_page: null,
+      }),
+      { status: 200 },
+    );
+  };
+
+  try {
+    const res = await pollTmsOpenNdrs({ apiKey: 'poll-test-key', maxPages: 3, perPage: 2 });
+    assert.deepEqual(requestedPages, ['1', '2']);
+    assert.equal(res.fetched, 4);
+    assert.equal(res.created, 3);
+    assert.equal(res.deduplicated, 1);
+
+    // Re-polling the same pages creates 0 new cases
+    const second = await pollTmsOpenNdrs({ apiKey: 'poll-test-key', maxPages: 3, perPage: 2 });
+    assert.equal(second.created, 0);
+    assert.equal(second.deduplicated, 4);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevUrl !== undefined) process.env.UPSTASH_REDIS_REST_URL = prevUrl;
+    if (prevTok !== undefined) process.env.UPSTASH_REDIS_REST_TOKEN = prevTok;
+  }
+});
+
+test('One reminder then ops handoff respects takeover and STOP; ops token compare is safe', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const monday = new Date('2026-12-21T06:00:00.000Z');
+
+  // Case 1: 1 reminder -> ops handoff -> no second reminder
+  const ndr1 = makeNdr({ ndr_id: 'REM_N1', awb: 'REM_A1', customer: { name: 'R1', phone: '9222222201', preferred_language: 'en' } });
+  const c1 = (await startConversationFromNdr(ndr1, { source: 'demo', now: monday })).caseRecord;
+  const r1 = await processCaseReminder(c1.conversation_id, { force: true, now: monday });
+  assert.equal(r1.action, 'sent_reminder');
+  const r2 = await processCaseReminder(c1.conversation_id, { force: true, now: monday });
+  assert.equal(r2.action, 'handed_to_ops');
+  const r3 = await processCaseReminder(c1.conversation_id, { force: true, now: monday });
+  assert.equal(r3.action, 'skipped');
+
+  // Case 2: Human takeover pauses reminders too
+  const ndr2 = makeNdr({ ndr_id: 'REM_N2', awb: 'REM_A2', customer: { name: 'R2', phone: '9222222202', preferred_language: 'en' } });
+  const c2 = (await startConversationFromNdr(ndr2, { source: 'demo', now: monday })).caseRecord;
+  await setHumanTakeover(c2.conversation_id, true, 'Ops');
+  const rTk = await processCaseReminder(c2.conversation_id, { force: true, now: monday });
+  assert.equal(rTk.action, 'skipped');
+  assert.equal(rTk.reason, 'human_takeover');
+
+  // Timing-safe token check & session token format
+  assert.equal(safeTokenEqual('secret-abc', 'secret-abc'), true);
+  assert.equal(safeTokenEqual('secret-abc', 'secret-abd'), false);
+  assert.equal(safeTokenEqual('', 'secret-abc'), false);
+  assert.match(createOpsSessionToken(), /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
 });

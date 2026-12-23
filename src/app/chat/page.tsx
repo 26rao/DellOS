@@ -46,7 +46,7 @@ function ChatContent() {
 
   const loadCases = useCallback(async () => {
     try {
-      const res = await fetch('/api/cases', { cache: 'no-store' });
+      const res = await fetch('/api/cases?scope=mine', { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as { cases: SafeCase[] };
       const list = json.cases || [];

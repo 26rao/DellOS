@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireOpsAuth } from '@/lib/auth';
 import { getStore } from '@/lib/store';
 import { GLOBAL_SAFETY_RULES } from '@/lib/config';
 import type { BrandConfig, Language } from '@/lib/types';
@@ -9,7 +10,9 @@ const VALID_TONES = ['friendly', 'formal', 'concise'] as const;
 const VALID_ACTIONS = ['reattempt', 'address_update', 'prepaid', 'rto'] as const;
 const VALID_LANGS: Language[] = ['en', 'hinglish', 'hi', 'ta'];
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const denied = requireOpsAuth(req);
+  if (denied) return denied;
   const store = getStore();
   const brands = await store.listBrandConfigs();
   return NextResponse.json({
@@ -20,6 +23,8 @@ export async function GET() {
 }
 
 export async function PATCH(req: NextRequest) {
+  const denied = requireOpsAuth(req);
+  if (denied) return denied;
   let body: Partial<BrandConfig>;
   try {
     body = (await req.json()) as Partial<BrandConfig>;

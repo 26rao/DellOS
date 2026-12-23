@@ -1,6 +1,6 @@
 # DellOS | NDR Rescue — Progress Log & Submission Audit
 
-Last updated: 2026-12-22 (Senior FDE review pass — safe rescheduling, case clarity, honest labels)
+Last updated: 2026-12-23 (Ops Console auth & final judge-readiness pass)
 
 ## Current Status
 - **UI/UX redesign (`src/app/page.tsx`, `src/app/chat/page.tsx`):** Completed using Delhivery One / Shiprocket layout references (original DellOS styling, zero copied branding/business rules). Zero backend/business/eval-hook changes.
@@ -56,6 +56,30 @@ Last updated: 2026-12-22 (Senior FDE review pass — safe rescheduling, case cla
 - `1d706ce` — `2026-12-22 19:09:52 +0530` — `fix: fail closed without Redis in prod, add locked poll cron, secure webhooks/crons`
 
 - `ad82e85` — `2026-12-22 20:25:16 +0530` — `feat(ui): redesign Delivery exceptions ops workspace and simulated customer chat`
+
+- `18d8f69` — `2026-12-22 20:58:13 +0530` — `fix: prevent repeat reschedule double-bookings, remove customer TMS jargon, clarify case panel`
+
+## Ops Console Security & Final Judge-Readiness Pass (2026-12-23)
+- **Access matrix hardened (server-enforced, zero hard-coded secrets):**
+  - Added `src/lib/auth.ts` (timing-safe SHA-256 check, HMAC-signed `HttpOnly` `SameSite=Lax` cookie `dellos_ops_session` with 12h TTL, fail-closed `503` on Vercel if `OPS_ACCESS_TOKEN` is unset, `401` if missing/invalid) and `src/app/api/ops/session/route.ts` (`GET`/`POST`/`DELETE`).
+  - Protected `GET`/`POST /api/cases`, `GET`/`PATCH /api/cases/[id]`, `POST /api/cases/[id]/reminder`, `GET /api/metrics`, `GET`/`PATCH /api/brands`, and `POST /api/tms/poll` (accepts Ops auth OR `CRON_SECRET`).
+  - Preserved public access on exact evaluator hooks (`/api/eval/conversations`, `/api/eval/conversations/[id]/messages`) when `ENABLE_EVAL_HOOKS=true`, and kept `/chat` usable via scoped `dellos_chat_cases` cookie (`GET /api/cases?scope=mine`, `POST /api/tms/sandbox-ndr` never uses server's `TMS_API_KEY` for unauthenticated callers).
+  - Minimal sign-in / sign-out UI wired into `src/app/page.tsx`; `/api/health` reports `ops_auth_configured` and `ops_auth_mode` without exposing secrets.
+- **Verified results:**
+  - `npm run typecheck`: exit `0`
+  - `npm test`: **24/24 passed, 0 failed** (added `pollTmsOpenNdrs` pagination+dedupe+re-poll test and reminder+takeover+`safeTokenEqual` test)
+  - `npm run eval`: **285/285 non-conflict (`285/300` overall), 0 failures, 15 STOP policy conflicts, 0 LLM calls (`₹0.00`), modeled cost `₹319.40` (avg `₹1.06/case` — modeled estimate, NOT billed spend)**
+  - `npm run build`: exit `0` (Next.js `15.5.31`)
+  - Live HTTP security & regression test (`3107`, scratch DB, `OPS_ACCESS_TOKEN` set, real TMS sandbox, stopped afterward):
+    - `/api/health`: `ok=True`, `ops_mode=protected`, `ops_cfg=True`, `eval=True`, `leakedTok=False`
+    - All 8 unauthenticated Ops endpoints + wrong password login: **`401`**
+    - Public exact eval hook (English confirm → Tamil same-slot repeat): `REATTEMPT_SCHEDULED`, `slot=afternoon`, **`tms_reattempt_events=1`**
+    - Scoped `/chat` cookie: `mine_count=1`, `all_status=401`, `other_status=401`, `own_status=200`
+    - Ops login (`200`) unlocked cases/metrics/brands/takeover; `STOP` still ran during takeover (`stop_replies=0`, `opted_out=True`).
+- **Still unverified / manual dashboard setup required:**
+  - Live Upstash Redis + Vercel env vars (`OPS_ACCESS_TOKEN`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `CRON_SECRET`, `WEBHOOK_SECRET`, `ENABLE_EVAL_HOOKS=true`, optional `TMS_API_KEY`).
+  - Live **Upstash QStash** `*/10 * * * *` schedules calling `POST /api/cron/poll` and `POST /api/cron/reminders` with `Authorization: Bearer <CRON_SECRET>` (implemented & locked in code; **not verified live**).
+  - Visual desktop/mobile browser QA (Chrome remote debugging unavailable locally) and incognito check on public Vercel URL.
 
 ## Senior FDE Review Pass (2026-12-22)
 - **Confirmed bugs fixed:**

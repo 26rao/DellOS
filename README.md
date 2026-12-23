@@ -66,7 +66,11 @@ npm run dev
 # Health check:      http://localhost:3000/api/health
 ```
 
-No login is required for this open pilot demo. (`OPS_PASSCODE` exists in `.env.example` / `src/lib/config.ts` as a reserved config field, **not currently enforced** by middleware or API routes.)
+No login is required for local development when `OPS_ACCESS_TOKEN` is blank (`unconfigured-local`). In **production on Vercel**, `OPS_ACCESS_TOKEN` is **required** (server fails closed with `503` if unset, `401` if unauthenticated). Share the password configured in `OPS_ACCESS_TOKEN` privately with judges via the submission notes — never hard-code or commit it.
+
+- **Ops Console (`/`):** Protected by `OPS_ACCESS_TOKEN` (`HttpOnly`, `SameSite=Lax`, signed 12-hour session cookie `dellos_ops_session` via `/api/ops/session`, or `Authorization: Bearer <OPS_ACCESS_TOKEN>`).
+- **Customer Chat (`/chat`):** Remains usable without signing into Ops; clicking **Create test case** provisions an isolated sandbox tenant (never touches the server's `TMS_API_KEY`) and sets a scoped `HttpOnly` cookie (`dellos_chat_cases`) granting access **only** to that visitor's own simulated chat case(s).
+- **Automated Evaluator Hooks (`/api/eval/**`):** Remain **publicly accessible without login** when `ENABLE_EVAL_HOOKS=true`, as required by the grader.
 
 ---
 
@@ -86,8 +90,8 @@ See [.env.example](./.env.example). Never commit `.env` files or API keys.
 | `OPS_HANDOFF_DELAY_MINUTES` | `20` | Delay after the reminder with no reply before handing off to ops. |
 | `OPT_OUT_SEND_CONFIRMATION` | `false` | Strict default (`false`): **0 outbound messages after STOP**. See policy conflict below. |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional | Enables PII-masked LLM fallback for unresolved/unclear messages. |
-| `WEBHOOK_SECRET` / `CRON_SECRET` | Optional | Shared secrets for `POST /api/tms/webhook` and `GET`/`POST /api/cron/reminders` (verified: `401` without `Bearer $CRON_SECRET`, `200` with it). |
-| `OPS_PASSCODE` | Reserved (unused) | Present in config only; not enforced on routes in this build. |
+| `WEBHOOK_SECRET` / `CRON_SECRET` | Optional (required on Vercel) | Shared secrets for `POST /api/tms/webhook`, `GET`/`POST /api/cron/poll`, `GET`/`POST /api/cron/reminders`, and server-key `/api/tms/poll`. |
+| `OPS_ACCESS_TOKEN` | Required on Vercel | Protects Ops Console read & mutation APIs (`/api/cases`, `/api/metrics`, `/api/brands`, takeover, reminders, server-key polling) via `/api/ops/session` cookie or Bearer header. Fails closed (`503`) on Vercel if unset. Never hard-coded. |
 | `EST_WHATSAPP_MSG_COST_INR` / `EST_INFRA_PER_CASE_INR` | `0.35` / `0.15` | Unit-cost assumptions used by the eval harness cost estimate. |
 
 ---
@@ -119,16 +123,17 @@ npm run eval        # 300 sample conversations eval harness
 npm run build       # Production Next.js build
 ```
 
-### Latest Verified Results (2026-12-22 FDE Review Pass)
+### Latest Verified Results (2026-12-22 Security & Submission-Readiness Pass)
 
 - **Typecheck (`npm run typecheck`):** exit `0`
-- **Integration tests (`npm test`):** `22/22` passed, `0` failed
-  - Includes regression test for **repeat reschedule in Tamil after English confirmation** (verifies live `GET`, retains existing booking with `0` duplicate `POST`s, holds different-slot requests for ops, detects live TMS mismatch, and verifies zero `"TMS"` jargon in customer-facing replies), plus Redis Lua rate limiter, `REQUIRE_SHARED_REDIS` fail-closed `503`, distributed job lock, pagination, `sanitizeCase` redaction, LLM prompt PII masking, `ACTION_UNCERTAIN`, `STOP` during takeover, novel Hindi/Hinglish/Tamil flows, and eval hook helpers.
-- **Live HTTP repeat-reschedule check (real TMS sandbox `DLVSBE7D8ADA`):**
-  - English confirm (`Tomorrow evening please` → `Yes, correct`): `Done! Your delivery for order DLVSBE7D8ADA is scheduled for 2026-12-23 (evening).` (no `"TMS"` jargon).
-  - Tamil same-slot repeat (`நாளை மாலை வாருங்கள்`): verified existing booking in TMS, `0` duplicate `POST`s (`REATTEMPT_DUPLICATE_PREVENTED`).
-  - Different-slot change request (`Actually make it tomorrow morning`): held for ops (`NEEDS_ATTENTION`, `REATTEMPT_CHANGE_REQUESTED`); existing evening booking untouched.
-  - Real `GET /v1/shipments/DLVSBE7D8ADA`: `status=REATTEMPT_SCHEDULED`, `slot=evening`, `date=2026-12-23`, `tms_timeline_total=2`, **`tms_reattempt_events=1`**.
+- **Integration tests (`npm test`):** `24/24` passed, `0` failed
+  - Covers `pollTmsOpenNdrs` pagination + `ndr_id` dedupe + re-poll idempotency, one-reminder-then-ops-handoff + human takeover pausing reminders + timing-safe token compare, repeat reschedule in Tamil after English confirmation (verifies live `GET`, `0` duplicate `POST`s, holds different-slot change requests, detects TMS state mismatch, zero `"TMS"` jargon), Redis Lua rate limiter, `REQUIRE_SHARED_REDIS` fail-closed `503`, distributed job lock, `sanitizeCase` PII/street redaction, LLM prompt PII masking, `ACTION_UNCERTAIN`, `STOP` during takeover, novel Hindi/Hinglish/Tamil flows, and eval hook helpers.
+- **Live HTTP security & regression test (real TMS sandbox, isolated local prod server `3107` with `OPS_ACCESS_TOKEN` set, stopped afterward):**
+  - `GET /api/health`: `ok=True`, `ops_auth_mode="protected"`, `ops_auth_configured=True`, `eval_hooks_enabled=True`, zero secret leakage.
+  - Unauthenticated Ops APIs: `GET /api/cases`, `POST /api/cases`, `GET /api/metrics`, `GET /api/brands`, `PATCH /api/brands`, `PATCH /api/cases/fake`, `POST /api/cases/fake/reminder`, `POST /api/tms/poll`, and wrong login all returned **`401`**.
+  - Public exact evaluator hooks (NO login): `POST /api/eval/conversations` → English afternoon confirm → Tamil same-slot repeat → `GET /v1/shipments/{awb}` confirmed `REATTEMPT_SCHEDULED`, `slot=afternoon`, **`tms_reattempt_events=1`**.
+  - Scoped `/chat` without Ops login: `GET /api/cases?scope=mine` returned `1` (own case only), `GET /api/cases` returned `401`, another customer's `/api/cases/{otherId}` returned `401`, own case returned `200`.
+  - Ops login (`POST /api/ops/session`) → `200`, unlocked cases/metrics/brands/takeover; `STOP` still executed during active human takeover (`stop_replies=0`, `opted_out=True`).
 - **300-Conversation Eval (`npm run eval` — deterministic engine, no LLM enabled):**
   - Execution path: real orchestrator (`startConversationFromNdr` + `handleCustomerMessage` + `TmsClient`) with mocked `fetchImpl` TMS boundary. Does **not** measure hidden test performance.
   - Pass (strict client brief): **`285/285` non-conflict (`285/300` overall)** — **do not report as 300/300**
@@ -168,7 +173,7 @@ npm run build       # Production Next.js build
 ### Implemented vs. Live Scheduler & Public Ops Security
 - **Scheduler code (implemented):** `POST /api/cron/poll` (NDR polling) and `POST /api/cron/reminders` (max-1 reminder → ops handoff) both enforce `CRON_SECRET` (fail-closed `503` on Vercel if unset, `401` on bad token) and acquire distributed Redis `NX EX` locks (`cron:poll`, `cron:reminders`) to prevent overlap. `vercel.json` has **no** Vercel Cron entry (Hobby only allows daily crons).
 - **Live scheduler configuration (manual setup required):** Create two **Upstash QStash** schedules (`*/10 * * * *`, free tier: 1,000 msgs/day; 288 msgs/day total) sending `Authorization: Bearer <CRON_SECRET>` to `/api/cron/poll` and `/api/cron/reminders`. **Not yet live-configured** because Vercel/Upstash dashboards are managed manually.
-- **Public API posture:** Exact evaluator hooks (`/api/eval/conversations`, `/api/eval/conversations/{id}/messages`) stay open without login when `ENABLE_EVAL_HOOKS=true` as required by the grader. `/api/cron/*`, `/api/tms/webhook`, and server-key `/api/tms/poll` fail closed in production without `CRON_SECRET` / `WEBHOOK_SECRET`. Ops Console UI mutation routes (`PATCH /api/brands`, `PATCH /api/cases/[id]`, `POST /api/cases/[id]/reminder`, `POST /api/tms/sandbox-ndr`) remain open for the pilot demo (no login barrier blocking reviewers; add RBAC/auth before real production).
+- **Public API posture & trade-offs:** Exact evaluator hooks (`/api/eval/conversations`, `/api/eval/conversations/{id}/messages`) stay open without login when `ENABLE_EVAL_HOOKS=true` as required by the grader. `/api/cron/*`, `/api/tms/webhook`, and Ops routes (`/api/cases`, `/api/metrics`, `/api/brands`, takeover, reminders, `/api/tms/poll`) are **server-enforced** and fail closed in production (`503` if `OPS_ACCESS_TOKEN` / `CRON_SECRET` / `WEBHOOK_SECRET` unset, `401` if invalid). `/chat` remains usable without Ops login via a scoped signed cookie (`dellos_chat_cases`) that exposes only the caller's own newly created isolated sandbox case(s) and never uses the server's `TMS_API_KEY`. Trade-off: single shared `OPS_ACCESS_TOKEN` gives no per-operator identity/RBAC (upgrade to OAuth/SSO before real production); `POST /api/tms/sandbox-ndr` stays public to power `/chat` simulation (would need rate limiting or gating outside sandbox demos).
 
 ### Honest Metrics Limitation
 - The mock TMS sandbox does not emit final proof-of-delivery (`DELIVERED` / `RTO_DELIVERED`) updates.

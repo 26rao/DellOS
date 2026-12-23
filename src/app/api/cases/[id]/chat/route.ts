@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { hasChatCaseAccess } from '@/lib/auth';
 import { handleCustomerMessage } from '@/lib/orchestrator';
 import { sanitizeCase } from '@/lib/safety';
 
@@ -9,6 +10,9 @@ export async function POST(
   context: { params: Promise<{ id: string }> },
 ) {
   const { id } = await context.params;
+  if (!hasChatCaseAccess(req, id)) {
+    return NextResponse.json({ error: 'Not authorized for this chat session.' }, { status: 401 });
+  }
   let body: { text?: unknown };
   try {
     body = (await req.json()) as { text?: unknown };
