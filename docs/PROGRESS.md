@@ -1,6 +1,6 @@
 # DellOS | NDR Rescue — Progress Log & Submission Audit
 
-Last updated: 2026-12-23 (Removed OPS_ACCESS_TOKEN blocker; open sandbox demo + neutral dispute routing)
+Last updated: 2026-12-23 (Interactive recovery flow, issue breakdown chart, and accessibility polish)
 
 ## Current Status
 - **UI/UX redesign (`src/app/page.tsx`, `src/app/chat/page.tsx`):** Completed using Delhivery One / Shiprocket layout references (original DellOS styling, zero copied branding/business rules). Zero backend/business/eval-hook changes.
@@ -60,6 +60,25 @@ Last updated: 2026-12-23 (Removed OPS_ACCESS_TOKEN blocker; open sandbox demo + 
 - `18d8f69` — `2026-12-22 20:58:13 +0530` — `fix: prevent repeat reschedule double-bookings, remove customer TMS jargon, clarify case panel`
 
 - `1573e74` — `2026-12-23 15:38:19 +0530` — `feat(security): protect Ops Console APIs with OPS_ACCESS_TOKEN and scoped chat cookies`
+
+- `3e5e988` — `2026-12-23 16:39:19 +0530` — `fix: remove OPS_ACCESS_TOKEN blocker for open sandbox demo, add neutral dispute routing and case ageing`
+
+## Interactive Recovery Flow & Accessibility Polish Pass (2026-12-23)
+- **Changes made (no backend/eval/security rule changes):**
+  - Added pure, unit-tested pipeline helpers in `src/lib/stages.ts` (`RECOVERY_STAGES`, `matchesRecoveryStage`, `computeRecoveryCounts`, `computeIssueBreakdown`).
+  - Added compact clickable **Recovery flow** stage strip (overlapping stages backed by actual data: Failed delivery, Simulated outreach, Customer replied, TMS action confirmed, Needs attention — explicit note that TMS confirmed ≠ delivered) and compact clickable **Delivery issues** horizontal bar chart (`No data yet` when empty) in `src/app/page.tsx`.
+  - Added **`Resolution source`** field to the case-detail summary grid and explicit semantic text status badges (`Confirmed`, `Pending / Review`, `Uncertain`, `Failed`, `Info`) on every timeline event.
+  - Added motion-safe entrance/bar transitions and full `prefers-reduced-motion: reduce` support in `src/app/globals.css`, plus `role="dialog"`, `aria-modal`, `aria-pressed`, and `focus-visible` states.
+  - Polished `src/app/chat/page.tsx`: subtle message entrance, `Sending message…` indicator (no fake typing/double-check receipts), error banner with **Retry**, and accurate `confirmed` / `uncertain` / `failed_definitive` status chips.
+- **Verified results:**
+  - `npm run typecheck`: exit `0`
+  - `npm test`: **26/26 passed, 0 failed** (added recovery stage counts & clickable filter test)
+  - `npm run eval`: **285/285 non-conflict (`285/300` overall), 0 failures, 15 STOP policy conflicts, 0 LLM calls (`₹0.00`), modeled cost `₹319.40`**
+  - `npm run build`: exit `0` (Next.js `15.5.31`)
+  - Local server smoke check (`3109`, stopped afterward): `HOME_POLISH: recoveryFlow=True issueChart=True demoBadge=True`; `CHAT_TAKEOVER: status=RESOLVED_PREPAID confirmed=True takeover=True`; app eval hook turns succeeded cleanly (subsequent direct unretried PowerShell `GET /v1/shipments/{awb}` hit a transient mock TMS `500`, so final live shipment readback on that single run was not re-confirmed).
+- **Visual QA & live scheduler status:**
+  - Visual desktop/mobile browser QA: **untested** (`DevToolsActivePort` not present locally).
+  - Polling (`/api/cron/poll`) & reminders (`/api/cron/reminders`): **implemented & tested in code only**; live Upstash QStash `*/10 * * * *` schedules still need manual dashboard setup.
 
 ## Open Sandbox Demo & Dispute-Routing Pass (2026-12-23)
 - **Root cause of blocker:** `src/lib/auth.ts` returned `unconfigured-prod-blocked` (`503`) whenever `VERCEL === '1'` and `OPS_ACCESS_TOKEN` was missing, blocking `/` with *"Ops Console access not configured"*.

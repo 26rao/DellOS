@@ -12,6 +12,7 @@ import {
   startEvalConversation,
 } from '../src/lib/orchestrator';
 import { allowSandboxCreate, safeTokenEqual } from '../src/lib/auth';
+import { computeIssueBreakdown, computeRecoveryCounts, matchesRecoveryStage } from '../src/lib/stages';
 import {
   containsForbiddenPromise,
   isStopRequest,
@@ -772,4 +773,51 @@ test('Customer dispute of courier reason routes neutrally to ops without fraud c
     now: monday,
   });
   assert.equal(r2.caseRecord.status, 'AWAITING_CONFIRMATION');
+});
+
+test('Recovery pipeline stage counts and clickable stage filters match real cases', () => {
+  const sample = [
+    {
+      status: 'AWAITING_CUSTOMER' as const,
+      human_takeover: false,
+      tms_action_confirmed: false,
+      reason_code: 'CUSTOMER_NOT_REACHABLE',
+      messages: [{ id: '1', role: 'agent' as const, text: 'Hi', at: '2026-12-23T00:00:00Z' }],
+    },
+    {
+      status: 'RESOLVED_REATTEMPT' as const,
+      human_takeover: false,
+      tms_action_confirmed: true,
+      reason_code: 'CUSTOMER_NOT_REACHABLE',
+      messages: [
+        { id: '2', role: 'agent' as const, text: 'Hi', at: '2026-12-23T00:00:00Z' },
+        { id: '3', role: 'customer' as const, text: 'Tomorrow morning', at: '2026-12-23T00:01:00Z' },
+      ],
+    },
+    {
+      status: 'NEEDS_ATTENTION' as const,
+      human_takeover: true,
+      tms_action_confirmed: false,
+      reason_code: 'ADDRESS_ISSUE',
+      messages: [{ id: '4', role: 'customer' as const, text: 'Nobody called', at: '2026-12-23T00:02:00Z' }],
+    },
+  ];
+
+  const counts = computeRecoveryCounts(sample);
+  assert.deepEqual(counts, {
+    failed_delivery: 3,
+    simulated_outreach: 2,
+    customer_replied: 2,
+    tms_confirmed: 1,
+    needs_attention: 1,
+  });
+  assert.equal(sample.filter((c) => matchesRecoveryStage(c, 'tms_confirmed')).length, 1);
+  assert.equal(sample.filter((c) => matchesRecoveryStage(c, 'needs_attention')).length, 1);
+  assert.equal(sample.filter((c) => matchesRecoveryStage(c, 'customer_replied')).length, 2);
+
+  const issues = computeIssueBreakdown(sample);
+  assert.equal(issues[0].reason, 'CUSTOMER_NOT_REACHABLE');
+  assert.equal(issues[0].count, 2);
+  assert.equal(issues[1].reason, 'ADDRESS_ISSUE');
+  assert.equal(issues[1].count, 1);
 });

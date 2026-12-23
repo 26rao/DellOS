@@ -26,6 +26,13 @@ import {
   X,
 } from 'lucide-react';
 import type { BrandConfig, ConversationCase, Language, OpsMetrics } from '@/lib/types';
+import {
+  RECOVERY_STAGES,
+  computeIssueBreakdown,
+  computeRecoveryCounts,
+  matchesRecoveryStage,
+  type RecoveryStageKey,
+} from '@/lib/stages';
 
 type SafeCase = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
 
@@ -176,6 +183,22 @@ function deriveValidationSummary(c: SafeCase): { label: string; tone: 'ok' | 'wa
   return { label: 'No rule checks run yet', tone: 'muted' };
 }
 
+function deriveResolutionSource(c: SafeCase): string {
+  if (c.opted_out) return 'Strict STOP policy';
+  if (c.last_write_outcome?.status === 'confirmed') {
+    return c.last_write_outcome.reconciled
+      ? 'TMS reconciled after lost response'
+      : c.source === 'eval'
+        ? 'Automated assistant (eval hook)'
+        : 'Automated assistant → TMS';
+  }
+  if (c.human_takeover) return `Operations agent (${c.takeover_by || 'Ops Desk'})`;
+  if (c.status === 'CLOSED_POLITELY') return 'Automated safety close (no write)';
+  if (c.status === 'HANDED_TO_OPS') return 'Max-1-reminder ops handoff';
+  if (c.status === 'NEEDS_ATTENTION' || c.status === 'ACTION_UNCERTAIN') return 'Pending ops review';
+  return 'In progress';
+}
+
 function getTmsStatusSummary(c: SafeCase): { label: string; tone: 'ok' | 'warn' | 'err' | 'muted' } {
   const o = c.last_write_outcome;
   const dupVerified = c.timeline.some((e) => e.event === 'REATTEMPT_DUPLICATE_PREVENTED');
@@ -255,6 +278,7 @@ export default function DeliveryExceptionsPage() {
 
   // Filters & tabs
   const [tab, setTab] = useState<QueueTab>('all');
+  const [stageFilter, setStageFilter] = useState<RecoveryStageKey | null>(null);
   const [q, setQ] = useState('');
   const [reasonFilter, setReasonFilter] = useState('');
   const [langFilter, setLangFilter] = useState('');
@@ -363,12 +387,16 @@ export default function DeliveryExceptionsPage() {
     [allCases],
   );
 
+  const stageCounts = useMemo(() => computeRecoveryCounts(allCases), [allCases]);
+  const issueBreakdown = useMemo(() => computeIssueBreakdown(allCases), [allCases]);
+
   const filteredCases = useMemo(() => {
     const query = q.trim().toLowerCase();
     return allCases.filter((c) => {
       if (tab === 'attention' && !isAttention(c)) return false;
       if (tab === 'waiting' && !isWaiting(c)) return false;
       if (tab === 'resolved' && !isResolved(c)) return false;
+      if (stageFilter && !matchesRecoveryStage(c, stageFilter)) return false;
       if (reasonFilter && c.reason_code !== reasonFilter) return false;
       if (langFilter && c.language !== langFilter) return false;
       if (brandFilter && c.brand !== brandFilter) return false;
@@ -378,12 +406,13 @@ export default function DeliveryExceptionsPage() {
       }
       return true;
     });
-  }, [allCases, tab, q, reasonFilter, langFilter, brandFilter]);
+  }, [allCases, tab, stageFilter, q, reasonFilter, langFilter, brandFilter]);
 
-  const hasActiveFilters = Boolean(q.trim() || reasonFilter || langFilter || brandFilter || tab !== 'all');
+  const hasActiveFilters = Boolean(q.trim() || stageFilter || reasonFilter || langFilter || brandFilter || tab !== 'all');
 
   const clearFilters = () => {
     setTab('all');
+    setStageFilter(null);
     setQ('');
     setReasonFilter('');
     setLangFilter('');
@@ -799,6 +828,145 @@ export default function DeliveryExceptionsPage() {
             />
           </section>
 
+          {/* Interactive Recovery Flow + Compact Clickable Delivery Issues Breakdown */}
+          <section className="grid grid-cols-1 gap-3 xl:grid-cols-12" aria-label="Recovery pipeline and issue breakdown">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs xl:col-span-8">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-xs font-semibold text-slate-900">Recovery flow</h2>
+                  <p className="text-[11px] text-slate-500">
+                    Stages may overlap. Click a stage to filter the queue — TMS confirmed does not mean delivered.
+                  </p>
+                </div>
+                {stageFilter && (
+                  <button
+                    onClick={() => setStageFilter(null)}
+                    className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/30"
+                  >
+                    Clear stage
+                  </button>
+                )}
+              </div>
+
+              {loading ? (
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                  {[1, 2, 3, 4, 5].map((i) => (
+                    <div key={i} className="h-16 animate-pulse rounded-lg bg-slate-100" />
+                  ))}
+                </div>
+              ) : allCases.length === 0 ? (
+                <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-4 py-5 text-center text-xs text-slate-500">
+                  No data yet — use <strong>Fetch from TMS</strong> or <strong>Create test case</strong> to populate recovery stages.
+                </div>
+              ) : (
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                  {RECOVERY_STAGES.map((st, idx) => {
+                    const count = stageCounts[st.key];
+                    const active = stageFilter === st.key;
+                    const isAttn = st.key === 'needs_attention';
+                    const isOk = st.key === 'tms_confirmed';
+                    return (
+                      <div key={st.key} className="relative flex items-stretch">
+                        <button
+                          type="button"
+                          aria-pressed={active}
+                          title={st.definition}
+                          onClick={() => setStageFilter((prev) => (prev === st.key ? null : st.key))}
+                          className={`group flex w-full flex-col justify-between rounded-lg border p-2.5 text-left transition motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/40 ${
+                            active
+                              ? isAttn
+                                ? 'border-amber-400 bg-amber-50 ring-1 ring-amber-300'
+                                : isOk
+                                  ? 'border-emerald-400 bg-emerald-50 ring-1 ring-emerald-300'
+                                  : 'border-slate-900 bg-slate-900 text-white'
+                              : isAttn && count > 0
+                                ? 'border-amber-200 bg-amber-50/40 hover:border-amber-300 hover:bg-amber-50'
+                                : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 hover:bg-white'
+                          }`}
+                        >
+                          <div className={`text-[10px] font-medium leading-tight ${active && !isAttn && !isOk ? 'text-slate-300' : 'text-slate-500'}`}>
+                            {st.label}
+                          </div>
+                          <div className={`mt-1.5 text-xl font-semibold tabular-nums leading-none ${active && !isAttn && !isOk ? 'text-white' : isAttn && count > 0 ? 'text-amber-900' : isOk && count > 0 ? 'text-emerald-800' : 'text-slate-900'}`}>
+                            {count}
+                          </div>
+                        </button>
+                        {idx < RECOVERY_STAGES.length - 1 && (
+                          <span aria-hidden="true" className="pointer-events-none hidden -right-2 top-1/2 z-10 -translate-y-1/2 text-slate-300 sm:absolute sm:block">
+                            ›
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs xl:col-span-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-xs font-semibold text-slate-900">Delivery issues</h2>
+                  <p className="text-[11px] text-slate-500">Click a bar to filter by reported reason.</p>
+                </div>
+                {reasonFilter && (
+                  <button
+                    onClick={() => setReasonFilter('')}
+                    className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/30"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {loading ? (
+                <div className="mt-3 space-y-2">
+                  {[1, 2, 3].map((i) => (
+                    <div key={i} className="h-5 animate-pulse rounded bg-slate-100" />
+                  ))}
+                </div>
+              ) : issueBreakdown.length === 0 ? (
+                <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-5 text-center text-xs text-slate-500">
+                  No data yet
+                </div>
+              ) : (
+                <div className="mt-3 space-y-2">
+                  {issueBreakdown.map((item) => {
+                    const active = reasonFilter === item.reason;
+                    return (
+                      <button
+                        key={item.reason}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setReasonFilter((prev) => (prev === item.reason ? '' : item.reason))}
+                        className={`block w-full rounded-md px-1.5 py-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/40 ${
+                          active ? 'bg-slate-100' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className={`truncate ${active ? 'font-semibold text-slate-900' : 'text-slate-700'}`}>
+                            {REASON_LABELS[item.reason] || item.reason}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-slate-500">
+                            {item.count} ({item.pct}%)
+                          </span>
+                        </div>
+                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                          <div
+                            className={`h-full rounded-full motion-safe:transition-[width] motion-safe:duration-300 ${
+                              active ? 'bg-slate-900' : 'bg-teal-600/80'
+                            }`}
+                            style={{ width: `${Math.max(4, item.pct)}%` }}
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+
           {/* Primary Queue Workspace */}
           <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
             {/* Tabs backed by real case states */}
@@ -1111,7 +1279,12 @@ export default function DeliveryExceptionsPage() {
             onClick={() => setSelectedId(null)}
             aria-label="Close case panel"
           />
-          <aside className="flex h-full w-full max-w-[540px] flex-col border-l border-slate-200 bg-white shadow-2xl">
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Case details for ${selected.awb}`}
+            className="flex h-full w-full max-w-[560px] flex-col border-l border-slate-200 bg-white shadow-2xl motion-safe:animate-[dellosSlideIn_180ms_ease-out]"
+          >
             {/* Drawer Header */}
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
               <div className="min-w-0">
@@ -1228,9 +1401,17 @@ export default function DeliveryExceptionsPage() {
                     <div className="text-[10px] font-semibold uppercase tracking-wide opacity-75">TMS action status</div>
                     <div className="mt-0.5 font-medium">{tms.label}</div>
                   </div>
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Next action</div>
-                    <div className="mt-0.5 text-slate-800">{selected.next_recommended_action || '—'}</div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 sm:col-span-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Next action</div>
+                        <div className="mt-0.5 text-slate-800">{selected.next_recommended_action || '—'}</div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Resolution source</div>
+                        <div className="mt-0.5 text-[11px] font-medium text-slate-700">{deriveResolutionSource(selected)}</div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               );
@@ -1344,7 +1525,16 @@ export default function DeliveryExceptionsPage() {
             {detailTab === 'timeline' && (
               <div className="flex-1 overflow-y-auto p-5">
                 <ol className="relative space-y-3 border-l border-slate-200 pl-4">
-                  {selected.timeline.map((ev) => (
+                  {selected.timeline.map((ev) => {
+                    const stBadge =
+                      ev.status === 'ok'
+                        ? { label: 'Confirmed', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' }
+                        : ev.status === 'warn'
+                          ? { label: 'Pending / Review', cls: 'bg-amber-50 text-amber-900 border-amber-200' }
+                          : ev.status === 'error'
+                            ? { label: ev.event === 'TMS_WRITE_UNCERTAIN' ? 'Uncertain' : 'Failed', cls: 'bg-rose-50 text-rose-800 border-rose-200' }
+                            : { label: 'Info', cls: 'bg-sky-50 text-sky-800 border-sky-200' };
+                    return (
                     <li key={ev.id} className="relative">
                       <span
                         className={`absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-white ${
@@ -1359,20 +1549,24 @@ export default function DeliveryExceptionsPage() {
                       />
                       <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium uppercase text-slate-600 ring-1 ring-slate-200">
                               {ev.source}
                             </span>
                             <span className="text-[11px] font-semibold text-slate-900">
                               {EVENT_LABELS[ev.event] || ev.event}
                             </span>
+                            <span className={`rounded-full border px-1.5 py-0.5 text-[9px] font-semibold ${stBadge.cls}`}>
+                              {stBadge.label}
+                            </span>
                           </div>
-                          <span className="text-[10px] text-slate-400">{fmtShortTime(ev.at)}</span>
+                          <span className="text-[10px] tabular-nums text-slate-400">{fmtShortTime(ev.at)}</span>
                         </div>
                         <p className="mt-1 text-xs text-slate-600">{ev.detail}</p>
                       </div>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ol>
               </div>
             )}
@@ -1725,10 +1919,19 @@ function Modal({
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-      <div className={`w-full rounded-xl border border-slate-200 bg-white shadow-xl ${wide ? 'max-w-2xl' : 'max-w-md'}`}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className={`w-full rounded-xl border border-slate-200 bg-white shadow-xl motion-safe:animate-[dellosFadeIn_160ms_ease-out] ${wide ? 'max-w-2xl' : 'max-w-md'}`}
+      >
         <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
           <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-          <button onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Close modal">
+          <button
+            onClick={onClose}
+            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/30"
+            aria-label="Close modal"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>

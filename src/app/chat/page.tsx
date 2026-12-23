@@ -39,6 +39,7 @@ function ChatContent() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [lastFailedText, setLastFailedText] = useState<string | null>(null);
   const [reason, setReason] = useState('CUSTOMER_NOT_REACHABLE');
   const [lang, setLang] = useState<Language>('en');
   const [notice, setNotice] = useState<string | null>(null);
@@ -89,6 +90,7 @@ function ChatContent() {
     if (!text || !activeId || sending) return;
     setSending(true);
     setNotice(null);
+    setLastFailedText(null);
     if (!textToSend) setInput('');
     try {
       const res = await fetch(`/api/cases/${activeId}/chat`, {
@@ -102,7 +104,7 @@ function ChatContent() {
       if (json.messages.length === 0) {
         setNotice(
           json.case.opted_out
-            ? 'STOP enforced: 0 outbound messages sent, local block saved, queued reminders cancelled.'
+            ? 'Opt-out enforced: 0 outbound messages sent, local block saved, queued reminders cancelled.'
             : json.case.human_takeover
               ? 'Automation is paused during human takeover. Reply from Delivery exceptions.'
               : 'Message logged with no automated reply.',
@@ -110,6 +112,7 @@ function ChatContent() {
       }
       await loadCases();
     } catch (e) {
+      setLastFailedText(text);
       setNotice(e instanceof Error ? e.message : 'Could not send message.');
     } finally {
       setSending(false);
@@ -276,7 +279,7 @@ function ChatContent() {
                 {activeCase.messages.map((m) => (
                   <div
                     key={m.id}
-                    className={`flex ${m.role === 'customer' ? 'justify-end' : 'justify-start'}`}
+                    className={`flex motion-safe:animate-[dellosFadeIn_180ms_ease-out] ${m.role === 'customer' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
                       className={`max-w-[82%] rounded-xl px-3.5 py-2 text-xs leading-relaxed shadow-xs ${
@@ -288,23 +291,47 @@ function ChatContent() {
                       }`}
                     >
                       {m.role === 'operator' && (
-                        <div className="mb-0.5 text-[9px] font-bold uppercase text-amber-800">Human operator</div>
+                        <div className="mb-0.5 text-[9px] font-bold uppercase text-amber-800">Operations agent</div>
                       )}
                       <p className="whitespace-pre-wrap">{m.text}</p>
-                      <div className="mt-1 text-right text-[9px] text-slate-500">
+                      <div className="mt-1 text-right text-[9px] tabular-nums text-slate-500">
                         {new Date(m.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
                       </div>
                     </div>
                   </div>
                 ))}
+                {sending && (
+                  <div role="status" className="mx-auto w-fit rounded-full bg-white/90 px-3 py-1 text-[10px] font-medium text-slate-600 shadow-xs">
+                    Sending message…
+                  </div>
+                )}
                 {activeCase.last_write_outcome?.status === 'confirmed' && (
                   <div className="mx-auto w-fit rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1 text-[10px] font-medium text-emerald-900 shadow-xs">
-                    TMS confirmed: {activeCase.last_write_outcome.action}
+                    Update confirmed: {activeCase.last_write_outcome.action} (sandbox)
+                  </div>
+                )}
+                {activeCase.last_write_outcome?.status === 'uncertain' && (
+                  <div className="mx-auto w-fit rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-[10px] font-medium text-rose-900 shadow-xs">
+                    Update outcome uncertain — our team will verify before retrying
+                  </div>
+                )}
+                {activeCase.last_write_outcome?.status === 'failed_definitive' && (
+                  <div className="mx-auto w-fit rounded-lg border border-amber-200 bg-amber-50 px-3 py-1 text-[10px] font-medium text-amber-950 shadow-xs">
+                    Could not apply update: {activeCase.last_write_outcome.error || 'validation rejected'}
                   </div>
                 )}
                 {notice && (
-                  <div className="mx-auto max-w-md rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-center text-[11px] font-medium text-amber-950 shadow-xs">
-                    {notice}
+                  <div role="alert" className="mx-auto flex max-w-md flex-wrap items-center justify-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-center text-[11px] font-medium text-amber-950 shadow-xs">
+                    <span>{notice}</span>
+                    {lastFailedText && (
+                      <button
+                        type="button"
+                        onClick={() => void sendMessage(lastFailedText)}
+                        className="rounded border border-amber-400 bg-white px-2 py-0.5 text-[10px] font-semibold text-amber-950 hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600"
+                      >
+                        Retry
+                      </button>
+                    )}
                   </div>
                 )}
               </>
