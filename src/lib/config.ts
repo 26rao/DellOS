@@ -31,7 +31,6 @@ export function getAppConfig() {
     openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
     webhookSecret: process.env.WEBHOOK_SECRET || '',
     cronSecret: process.env.CRON_SECRET || '',
-    opsAccessToken: process.env.OPS_ACCESS_TOKEN || '',
     estWhatsappMsgCostInr,
     estInfraPerCaseInr,
     upstashUrl: process.env.UPSTASH_REDIS_REST_URL || '',

@@ -11,7 +11,7 @@ import {
   startConversationFromNdr,
   startEvalConversation,
 } from '../src/lib/orchestrator';
-import { createOpsSessionToken, safeTokenEqual } from '../src/lib/auth';
+import { allowSandboxCreate, safeTokenEqual } from '../src/lib/auth';
 import {
   containsForbiddenPromise,
   isStopRequest,
@@ -742,9 +742,34 @@ test('One reminder then ops handoff respects takeover and STOP; ops token compar
   assert.equal(rTk.action, 'skipped');
   assert.equal(rTk.reason, 'human_takeover');
 
-  // Timing-safe token check & session token format
+  // Timing-safe token check & public sandbox create rate limiter (10/min/IP)
   assert.equal(safeTokenEqual('secret-abc', 'secret-abc'), true);
   assert.equal(safeTokenEqual('secret-abc', 'secret-abd'), false);
   assert.equal(safeTokenEqual('', 'secret-abc'), false);
-  assert.match(createOpsSessionToken(), /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  const ip = `test-ip-${Date.now()}`;
+  for (let i = 0; i < 10; i++) assert.equal(allowSandboxCreate(ip, 10), true);
+  assert.equal(allowSandboxCreate(ip, 10), false);
+});
+
+test('Customer dispute of courier reason routes neutrally to ops without fraud claim', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const monday = new Date('2026-12-21T06:00:00.000Z');
+  const ndr = makeNdr({ awb: 'DLV_DISP_1', reason_code: 'CUSTOMER_NOT_REACHABLE' });
+  const { caseRecord } = await startConversationFromNdr(ndr, { source: 'demo', now: monday });
+  const res = await handleCustomerMessage(caseRecord.conversation_id, 'I was at home all day and nobody called me', {
+    now: monday,
+  });
+  assert.equal(res.caseRecord.status, 'NEEDS_ATTENTION');
+  assert.ok(res.caseRecord.timeline.some((e) => e.event === 'COURIER_REASON_DISPUTED'));
+  assert.doesNotMatch(res.messages[0].text, /\bfraud|scam|lied\b/i);
+  assert.doesNotMatch(res.caseRecord.handoff_summary || '', /\bconfirmed fraudulent|is fraud\b/i);
+
+  // If the customer also provides a concrete reschedule slot, the booking flow still works.
+  const ndr2 = makeNdr({ awb: 'DLV_DISP_2', reason_code: 'CUSTOMER_NOT_REACHABLE' });
+  const c2 = (await startConversationFromNdr(ndr2, { source: 'demo', now: monday })).caseRecord;
+  const r2 = await handleCustomerMessage(c2.conversation_id, 'Nobody called me, please deliver tomorrow morning', {
+    now: monday,
+  });
+  assert.equal(r2.caseRecord.status, 'AWAITING_CONFIRMATION');
 });

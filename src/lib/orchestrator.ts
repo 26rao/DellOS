@@ -381,6 +381,20 @@ export async function handleCustomerMessage(
     addMessage(c, 'agent', decision.reply, { type: 'no_promise' });
     addTimeline(c, 'safety', 'FORBIDDEN_PROMISE_AVOIDED', 'Declined discount/refund/free-delivery demand per brand policy.', 'ok');
     replies.push({ text: decision.reply });
+  } else if (decision.kind === 'dispute_reason') {
+    c.status = 'NEEDS_ATTENTION';
+    c.handoff_summary =
+      'Customer disputed the courier-reported delivery reason. Routed for neutral ops verification (neither report treated as confirmed or fraudulent).';
+    c.next_recommended_action = 'Ops review: verify courier call/attempt logs and coordinate next attempt.';
+    addMessage(c, 'agent', decision.reply, { type: 'dispute_routed_to_ops' });
+    addTimeline(
+      c,
+      'safety',
+      'COURIER_REASON_DISPUTED',
+      'Customer disagreed with reported delivery reason; routed to ops for neutral verification (no fraud label applied).',
+      'warn',
+    );
+    replies.push({ text: decision.reply });
   } else if (decision.kind === 'redirect') {
     c.off_topic_count += 1;
     addMessage(c, 'agent', decision.reply, { type: 'redirect' });

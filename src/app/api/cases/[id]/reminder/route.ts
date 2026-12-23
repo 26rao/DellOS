@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireOpsAuth } from '@/lib/auth';
 import { processCaseReminder } from '@/lib/orchestrator';
 import { sanitizeCase } from '@/lib/safety';
 
@@ -9,8 +8,6 @@ export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
-  const denied = requireOpsAuth(req);
-  if (denied) return denied;
   const { id } = await context.params;
   let force = true;
   try {

@@ -1,6 +1,6 @@
 # DellOS | NDR Rescue — Progress Log & Submission Audit
 
-Last updated: 2026-12-23 (Ops Console auth & final judge-readiness pass)
+Last updated: 2026-12-23 (Removed OPS_ACCESS_TOKEN blocker; open sandbox demo + neutral dispute routing)
 
 ## Current Status
 - **UI/UX redesign (`src/app/page.tsx`, `src/app/chat/page.tsx`):** Completed using Delhivery One / Shiprocket layout references (original DellOS styling, zero copied branding/business rules). Zero backend/business/eval-hook changes.
@@ -58,6 +58,32 @@ Last updated: 2026-12-23 (Ops Console auth & final judge-readiness pass)
 - `ad82e85` — `2026-12-22 20:25:16 +0530` — `feat(ui): redesign Delivery exceptions ops workspace and simulated customer chat`
 
 - `18d8f69` — `2026-12-22 20:58:13 +0530` — `fix: prevent repeat reschedule double-bookings, remove customer TMS jargon, clarify case panel`
+
+- `1573e74` — `2026-12-23 15:38:19 +0530` — `feat(security): protect Ops Console APIs with OPS_ACCESS_TOKEN and scoped chat cookies`
+
+## Open Sandbox Demo & Dispute-Routing Pass (2026-12-23)
+- **Root cause of blocker:** `src/lib/auth.ts` returned `unconfigured-prod-blocked` (`503`) whenever `VERCEL === '1'` and `OPS_ACCESS_TOKEN` was missing, blocking `/` with *"Ops Console access not configured"*.
+- **Changes made:**
+  - Removed `OPS_ACCESS_TOKEN` requirement, `503` blocker, and `/api/ops/session`; opened `/` directly as **Delivery exceptions · Sandbox Demo (no login)** and kept `/chat` open with **Simulated web chat** disclosure.
+  - Preserved `CRON_SECRET` / `WEBHOOK_SECRET` fail-closed protection on `/api/cron/poll`, `/api/cron/reminders`, `/api/tms/webhook`, and server-key `POST /api/tms/poll`.
+  - Isolated `POST /api/tms/sandbox-ndr` onto fresh sandbox tenants (never uses server `TMS_API_KEY`) with per-IP rate limit (`10/min/IP` per isolate, `ponytail:` note).
+  - Added neutral courier-dispute detection (`COURIER_REASON_DISPUTED` → `NEEDS_ATTENTION`, no fraud claim, concrete reschedule slot still proceeds).
+  - Added timestamp-derived case ageing/outreach timing (`Age Xm · 1st sim msg +Ym`) and source-accurate chat labels (`Simulated customer chat`, `Customer (eval hook)`, `Operations agent`, `Automated assistant`).
+- **Verified results:**
+  - `npm run typecheck`: exit `0`
+  - `npm test`: **25/25 passed, 0 failed**
+  - `npm run eval`: **285/285 non-conflict (`285/300` overall), 0 failures, 15 STOP policy conflicts, 0 LLM calls (`₹0.00`), modeled cost `₹319.40` (avg `₹1.06/case` — modeled estimate, NOT billed spend)**
+  - `npm run build`: exit `0` (Next.js `15.5.31`)
+  - Live HTTP check (`3108`, `VERCEL=1`, NO `OPS_ACCESS_TOKEN`, `CRON_SECRET`/`WEBHOOK_SECRET` set, real TMS sandbox, stopped afterward):
+    - `/` has `"Sandbox Demo (no login)"`, no `"Ops Console access not configured"`.
+    - `/api/health`: `ok=True`, `demo_mode=public-sandbox`, `ops_auth_mode=open-sandbox-demo`, `eval=True`, `cron_cfg=True`, `wh_cfg=True`.
+    - `GET /api/cases=200`, `GET /api/metrics=200`, `GET /api/brands=200`.
+    - Unauth `cron/reminders=401`, `cron/poll=401`, `webhook=401`, server-key `tms/poll=401`; authorized `cron/reminders=200`.
+    - Public eval hook (EN morning confirm → TA same-slot repeat): `REATTEMPT_SCHEDULED`, `slot=morning`, **`tms_reattempt_events=1`**.
+    - Dispute check: `status=NEEDS_ATTENTION`, `isolated_sandbox_tenant=True`, `has_dispute_event=True`.
+- **Remaining limitations / manual setup:**
+  - Public sandbox demo has no Ops login — never load real customer PII; production needs SSO/RBAC and Redis-backed IP rate limiting.
+  - Upstash QStash `*/10 * * * *` schedules for `/api/cron/poll` and `/api/cron/reminders` (`Authorization: Bearer <CRON_SECRET>`) must be configured manually (implemented in code, not verified live).
 
 ## Ops Console Security & Final Judge-Readiness Pass (2026-12-23)
 - **Access matrix hardened (server-enforced, zero hard-coded secrets):**

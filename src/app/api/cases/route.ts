@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getStore } from '@/lib/store';
-import { getAuthorizedChatCaseIds, getOpsAuthStatus, requireOpsAuth } from '@/lib/auth';
 import { startConversationFromNdr } from '@/lib/orchestrator';
 import { sanitizeCase } from '@/lib/safety';
 import type { TmsNdrEvent } from '@/lib/types';
@@ -8,23 +7,9 @@ import type { TmsNdrEvent } from '@/lib/types';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const sp = req.nextUrl.searchParams;
-  const mineOnly = sp.get('scope') === 'mine';
   const store = getStore();
-  let cases;
-
-  if (mineOnly && !getOpsAuthStatus(req).authenticated) {
-    const allowedIds = new Set(getAuthorizedChatCaseIds(req));
-    if (allowedIds.size === 0) {
-      return NextResponse.json({ cases: [], total: 0, scope: 'mine' });
-    }
-    const all = await store.listCases();
-    cases = all.filter((c) => allowedIds.has(c.conversation_id));
-  } else {
-    const denied = requireOpsAuth(req);
-    if (denied) return denied;
-    cases = await store.listCases();
-  }
+  const sp = req.nextUrl.searchParams;
+  let cases = await store.listCases();
 
   const status = sp.get('status') || '';
   const reason = sp.get('reason') || '';
@@ -61,8 +46,6 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const denied = requireOpsAuth(req);
-  if (denied) return denied;
   let body: { ndr?: TmsNdrEvent; tms_api_key?: string };
   try {
     body = (await req.json()) as { ndr?: TmsNdrEvent; tms_api_key?: string };

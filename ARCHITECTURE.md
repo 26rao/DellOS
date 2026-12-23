@@ -96,5 +96,5 @@ See [.env.example](./.env.example). Never commit `.env` files or API keys.
 | `OPS_HANDOFF_DELAY_MINUTES` | Optional | Default `20` after reminder with no reply |
 | `OPT_OUT_SEND_CONFIRMATION` | Optional | Strict default `false` (0 messages after STOP) |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional | Enables PII-masked LLM fallback for unclear messages |
-| `WEBHOOK_SECRET` / `CRON_SECRET` | Required on Vercel | Secures webhook & polling/reminder cron endpoints (fail closed `503`/`401`). |
-| `OPS_ACCESS_TOKEN` | Required on Vercel | Protects Ops Console read/mutation APIs via signed `HttpOnly` cookie (`/api/ops/session`) or Bearer token. Evaluator hooks remain open without login. |
+| `WEBHOOK_SECRET` / `CRON_SECRET` | Required on Vercel | Secures webhook, polling/reminder cron endpoints, and server-key `POST /api/tms/poll` (fail closed `503`/`401`). |
+| *(Ops Console access)* | Open sandbox demo | `OPS_ACCESS_TOKEN` blocker removed so judges access `/` and `/chat` without credentials (clearly labeled Sandbox Demo; add SSO/RBAC before real customer PII). |

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAppConfig } from '@/lib/config';
-import { appendChatCaseCookie, getOpsAuthStatus } from '@/lib/auth';
+import { allowSandboxCreate } from '@/lib/auth';
 import { createSandboxTenant, TmsClient } from '@/lib/tms-client';
 import { startConversationFromNdr } from '@/lib/orchestrator';
 import { sanitizeCase } from '@/lib/safety';
@@ -8,10 +7,19 @@ import { sanitizeCase } from '@/lib/safety';
 export const dynamic = 'force-dynamic';
 
 /**
- * Convenience endpoint for the Ops Console / Web Chat demo:
- * creates a fresh NDR in the live TMS sandbox and opens its conversation.
+ * Public sandbox test-case creator for the Ops Console & simulated Web Chat.
+ * Always isolates public callers onto a fresh sandbox tenant key (never touches server TMS_API_KEY)
+ * and applies a lightweight per-IP rate limit.
  */
 export async function POST(req: NextRequest) {
+  const ip = (req.headers.get('x-forwarded-for') || 'local').split(',')[0].trim();
+  if (!allowSandboxCreate(ip, 10)) {
+    return NextResponse.json(
+      { error: 'Rate limit exceeded for test case creation (max 10/min). Please wait a moment.' },
+      { status: 429 },
+    );
+  }
+
   let body: { reason_code?: string; language?: string; customer_name?: string; tms_api_key?: string } = {};
   try {
     body = (await req.json()) as typeof body;
@@ -19,14 +27,12 @@ export async function POST(req: NextRequest) {
     // allow defaults
   }
 
-  const cfg = getAppConfig();
-  const isOps = getOpsAuthStatus(req).authenticated;
-  // Never let unauthenticated /chat visitors create NDRs on the server's configured TMS_API_KEY.
-  let apiKey = (isOps ? body.tms_api_key?.trim() || cfg.tmsApiKey : '') || '';
+  // Always isolate public test-case creation away from the server's configured TMS_API_KEY.
+  let apiKey = body.tms_api_key?.trim() || '';
   let autoCreatedTenant = false;
 
   if (!apiKey) {
-    const tenant = await createSandboxTenant('dellos-live-demo');
+    const tenant = await createSandboxTenant('dellos-sandbox-demo');
     apiKey = tenant.api_key;
     autoCreatedTenant = true;
   }
@@ -43,15 +49,14 @@ export async function POST(req: NextRequest) {
       tmsApiKey: apiKey,
       skipIfExists: false,
     });
-    const resp = NextResponse.json({
-      case: sanitizeCase(res.caseRecord),
-      auto_created_tenant: autoCreatedTenant,
-    }, { status: 201 });
-    // Grant the creator access ONLY to this newly created simulated chat case.
-    if (!getOpsAuthStatus(req).authenticated) {
-      appendChatCaseCookie(req, resp, res.caseRecord.conversation_id);
-    }
-    return resp;
+    return NextResponse.json(
+      {
+        case: sanitizeCase(res.caseRecord),
+        auto_created_tenant: autoCreatedTenant,
+        isolated_sandbox_tenant: true,
+      },
+      { status: 201 },
+    );
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 502 });
   }

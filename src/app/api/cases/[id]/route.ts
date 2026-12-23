@@ -1,19 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getStore } from '@/lib/store';
-import { hasChatCaseAccess, requireOpsAuth } from '@/lib/auth';
 import { sendOperatorMessage, setHumanTakeover } from '@/lib/orchestrator';
 import { sanitizeCase } from '@/lib/safety';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
   const { id } = await context.params;
-  if (!hasChatCaseAccess(req, id)) {
-    return NextResponse.json({ error: 'Not authorized to view this case.' }, { status: 401 });
-  }
   const store = getStore();
   const c = await store.getCase(id);
   if (!c) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
@@ -24,8 +20,6 @@ export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
-  const denied = requireOpsAuth(req);
-  if (denied) return denied;
   const { id } = await context.params;
   let body: {
     action?: 'takeover' | 'release' | 'operator_message';

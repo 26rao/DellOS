@@ -36,6 +36,7 @@ export type AgentDecision =
   | { kind: 'confirm_action'; pending: PendingAction }
   | { kind: 'already_scheduled'; existing: { date: string; slot: string }; requested: { date: string; slot: DeliverySlot } }
   | { kind: 'reschedule_change_request'; existing: { date: string; slot: string }; requested: { date: string; slot: DeliverySlot } }
+  | { kind: 'dispute_reason'; reply: string }
   | { kind: 'ask_followup'; reply: string; draftAddress?: ConversationCase['draft_address']; markUnclear?: boolean; needsAttentionReason?: string };
 
 export function normalizeLanguage(lang: string | null | undefined, fallback: Language = 'en'): Language {
@@ -144,6 +145,29 @@ function isDiscountOrRefundDemand(text: string): boolean {
     /(छूट|डिस्काउंट|रिफंड|मुफ़्त\s*डिलीवरी|मुफ्त\s*डिलीवरी|कैशबैक|कूपन|पैसे\s*वापस)/.test(text) ||
     /(தள்ளுபடி|இலவச\s*டெலிவரி|ரீஃபண்ட்|பணம்\s*திரும்ப|கூப்பன்|கேஷ்பேக்)/.test(text)
   );
+}
+
+function isCourierDispute(text: string): boolean {
+  return (
+    /\b(nobody\s+called|no\s+one\s+called|didn'?t\s+call|never\s+called|no\s+call|no\s+attempt|never\s+attempted|courier\s+lied|fake\s+attempt|i\s+was\s+home|was\s+at\s+home|i\s+never\s+refused|didn'?t\s+refuse|did\s+not\s+refuse|address\s+is\s+correct|wrong\s+reason|not\s+unreachable)\b/i.test(
+      text,
+    ) ||
+    /\b(koi\s+call\s+nahi|call\s+hi\s+nahi|ghar\s+pe\s+(hi\s+)?tha|ghar\s+par\s+(hi\s+)?tha|refuse\s+nahi\s+kiya|jhoota|galat\s+remark)\b/i.test(
+      text,
+    ) ||
+    /(कोई\s*कॉल\s*नहीं|घर\s*पर\s*(ही\s*)?था|घर\s*पर\s*(ही\s*)?थी|मना\s*नहीं\s*किया|प्रयास\s*नहीं)/.test(text) ||
+    /(யாரும்\s*அழைக்கவில்லை|வீட்டிலேயே\s*இருந்தேன்|மறுக்கவில்லை|அழைப்பு\s*வரவில்லை)/.test(text)
+  );
+}
+
+function msgDisputeAcknowledged(lang: Language, awb: string): string {
+  const m: Record<Language, string> = {
+    en: `Thanks for letting us know about order ${awb}. I have noted that you disagree with the reported delivery attempt reason and flagged this for our operations team to verify — we are not treating either side as confirmed yet. If you'd like, you can also share a preferred date and slot (today to 3 days ahead, no Sundays — morning/afternoon/evening).`,
+    hinglish: `Order ${awb} ke baare mein batane ke liye dhanyavaad. Maine aapki baat note kar li hai ki aap reported delivery reason se sehmat nahi hain, aur isse verification ke liye ops team ko bhej diya hai. Agar chahein to aap naya date aur slot (aaj se 3 din tak, Sunday nahi — subah/dopahar/shaam) bhi bata sakte hain.`,
+    hi: `ऑर्डर ${awb} के बारे में बताने के लिए धन्यवाद। मैंने दर्ज कर लिया है कि आप रिपोर्ट किए गए डिलीवरी कारण से असहमत हैं और इसे जाँच के लिए हमारी ऑप्स टीम को भेज दिया है। यदि आप चाहें तो अपनी पसंदीदा तारीख और समय (आज से 3 दिन तक, रविवार छोड़कर — सुबह/दोपहर/शाम) भी बता सकते हैं।`,
+    ta: `ஆர்டர் ${awb} குறித்து தெரிவித்தமைக்கு நன்றி. பதிவான டெலிவரி காரணத்தில் உங்களுக்கு மாறுபட்ட கருத்து இருப்பதை குறித்து, எங்கள் செயல்பாட்டுக் குழுவின் சரிபார்ப்பிற்கு அனுப்பியுள்ளேன். விரும்பினால் புதிய தேதி மற்றும் நேரம் (இன்றிலிருந்து 3 நாட்களுக்குள், ஞாயிறு இல்லை — காலை/மதியம்/மாலை) தெரிவிக்கலாம்.`,
+  };
+  return m[lang];
 }
 
 function isOffTopic(text: string): boolean {
@@ -988,7 +1012,15 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     };
   }
 
-  // 10. Unclear fallback.
+  // 10. Customer disputes courier's reported failure reason (only when no concrete booking action was parsed above).
+  if (isCourierDispute(trimmed)) {
+    return {
+      kind: 'dispute_reason',
+      reply: enforceNoForbiddenPromises(msgDisputeAcknowledged(lang, c.awb), lang),
+    };
+  }
+
+  // 11. Unclear fallback.
   return {
     kind: 'ask_followup',
     reply: enforceNoForbiddenPromises(msgAskClarify(lang, c.reason_code), lang),
