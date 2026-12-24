@@ -9,7 +9,7 @@ Multilingual AI NDR (Non-Delivery Report) rescue agent, reliable TMS integration
 ## Live Status & Repository
 
 - **Repository:** https://github.com/26rao/DellOS (public, created `2026-12-21T14:22:33Z`, verified via GitHub API)
-- **Verified commits before this pass:** `a0628d6` (Phase A), `4c26b92` (Phases B–E), `ef22368` (docs)
+- **Latest status:** Code, 30/30 tests, 300-case eval, and local live mock-TMS E2E verified. **Public deployment & live QStash schedulers are still unverified** (manual dashboard setup required; Vercel/Upstash accounts were not accessed).
 - **Live deployment:** **Not deployed yet** — Vercel CLI `59.0.0` is logged out locally (see [Deployment](#deployment) below)
 - **LLM usage in demo:** **Disabled / not enabled** (no `GEMINI_API_KEY` or `OPENAI_API_KEY` configured; deterministic multilingual engine runs with `₹0.00` token cost)
 - **Discovery note:** [docs/discovery.md](./docs/discovery.md)
@@ -121,18 +121,20 @@ npm run eval        # 300 sample conversations eval harness
 npm run build       # Production Next.js build
 ```
 
-### Latest Verified Results (2026-12-23 Open Sandbox Demo Pass)
+### Latest Verified Results (2026-12-24 Complete FDE Audit & E2E Pass)
 
 - **Typecheck (`npm run typecheck`):** exit `0`
-- **Integration tests (`npm test`):** `25/25` passed, `0` failed
-  - Added tests for neutral courier-dispute routing (`COURIER_REASON_DISPUTED`, no fraud label, reschedule still works when slot given) and `allowSandboxCreate` per-IP rate limit (`10/min/IP`), alongside `pollTmsOpenNdrs` pagination+dedupe, one-reminder-then-ops-handoff, Tamil repeat-after-English reschedule, Redis Lua limiter, `REQUIRE_SHARED_REDIS` fail-closed `503`, distributed lock, `sanitizeCase` PII/street redaction, LLM prompt PII masking, `ACTION_UNCERTAIN`, `STOP` during takeover, novel Hindi/Hinglish/Tamil flows, and eval hook helpers.
-- **Live HTTP open-sandbox & security check (simulated `VERCEL=1`, NO `OPS_ACCESS_TOKEN`, `CRON_SECRET`/`WEBHOOK_SECRET` set, real TMS sandbox, isolated server `3108` stopped afterward):**
-  - `GET /`: contains `"Sandbox Demo (no login)"`; does **not** contain `"Ops Console access not configured"`.
-  - `GET /api/health`: `ok=True`, `demo_mode="public-sandbox"`, `ops_auth_mode="open-sandbox-demo"`, `eval_hooks_enabled=True`, `cron_cfg=True`, `wh_cfg=True`.
-  - Open Ops APIs (no login): `GET /api/cases=200`, `GET /api/metrics=200`, `GET /api/brands=200`.
-  - Protected machine endpoints: `POST /api/cron/reminders=401`, `POST /api/cron/poll=401`, `POST /api/tms/webhook=401`, server-key `POST /api/tms/poll=401`; authorized `POST /api/cron/reminders=200`.
-  - Public exact evaluator hooks: English morning confirm → Tamil same-slot repeat → real `GET /v1/shipments/{awb}` confirmed `REATTEMPT_SCHEDULED`, `slot=morning`, **`tms_reattempt_events=1`**.
-  - Dispute routing on isolated sandbox case: `I was at home all day and nobody called me` → `status=NEEDS_ATTENTION`, `isolated_sandbox_tenant=True`, `has_dispute_event=True`.
+- **Integration tests (`npm test`):** **`30/30` passed, `0` failed**
+  - Includes multi-turn cancellation after operator reason prompt + bare `"cancel"` confirming RTO, changed intent clearing stale `pending_action`, negated cancel/prepaid guards, Hinglish/Hindi/Tamil cancellation + confirmation, concurrent duplicate `"Yes, correct"` serialization (`1` TMS write, zero status regression), neutral courier-dispute routing, `allowSandboxCreate` per-IP limit, `pollTmsOpenNdrs` pagination+dedupe, one-reminder-then-ops-handoff, repeat Tamil-after-English reschedule, Redis Lua limiter, `REQUIRE_SHARED_REDIS` fail-closed `503`, distributed lock, `sanitizeCase` PII/street redaction, LLM prompt PII masking, `ACTION_UNCERTAIN`, `STOP` during takeover, novel Hindi/Hinglish/Tamil flows, and eval hook helpers.
+- **Live HTTP end-to-end check against real mock TMS sandbox (fresh isolated tenant, `LOCAL_DB_PATH` scratch DB, ports `3201`/`3202`, stopped afterward):**
+  - `POST /api/tms/poll` (pagination + dedupe): Poll 1 `fetched=5, created=5, deduplicated=0` → Poll 2 `fetched=5, created=0, deduplicated=5`.
+  - Exact eval hooks (`POST /api/eval/conversations` → `{conversation_id, messages}`, `POST /api/eval/conversations/{id}/messages` → `{messages}`):
+    - **Reschedule + Tamil repeat + different slot:** `REATTEMPT_SCHEDULED`, `date=2026-12-25`, `slot=morning`, **`reattempt_events=1`**, `dup_prevented=true`, `change_held=true`, `leaked_key=false`, `line1_redacted=true`.
+    - **Address correction:** invalid 5-digit `41102` rejected, unserviceable `411001` rejected (verified via `GET /v1/pincodes/411001`), serviceable `400013` proposed + confirmed → TMS updated (`pincode="400013"`, `line1="Flat 302, Green Park"`, `landmark="SBI ATM"`).
+    - **Prepaid switch:** TMS `payment_mode="PREPAID_PENDING"`, `has_link=true`.
+    - **Cancellation / RTO (operator asks reason + bare `"cancel"`):** `Please cancel` → operator `Why would you like to cancel?` → `Ordered by mistake` → `cancel` → TMS **`status="RTO_CONFIRMED"`**.
+    - **STOP opt-out:** `reply_count_after_stop=0`, TMS **`opted_out=true`**.
+  - Timing-safe machine endpoint auth: `POST /api/cron/reminders` bad=`401`, valid=`200`; `POST /api/tms/webhook` bad=`401`.
 - **300-Conversation Eval (`npm run eval` — deterministic engine, no LLM enabled):**
   - Execution path: real orchestrator (`startConversationFromNdr` + `handleCustomerMessage` + `TmsClient`) with mocked `fetchImpl` TMS boundary. Does **not** measure hidden test performance.
   - Pass (strict client brief): **`285/285` non-conflict (`285/300` overall)** — **do not report as 300/300**
@@ -143,7 +145,7 @@ npm run build       # Production Next.js build
     - `300 cases × ₹0.15` assumed infra = **`₹45.00`**
     - `784 outbound msgs × ₹0.35` assumed WhatsApp Business utility rate = **`₹274.40`**
     - LLM token cost = **`₹0.00`**
-- **Production build (`npm run build`):** exit `0` (Next.js `15.5.31`)
+- **Production build (`npm run build`):** exit `0` (Next.js `15.5.31`; `/` = `19.5 kB`, `/chat` = `4.52 kB`).
 
 | Scenario | Pass | Fail | Conflict |
 |---|---:|---:|---:|
@@ -184,9 +186,11 @@ npm run build       # Production Next.js build
 
 Recommended host: **Vercel** (Next.js App Router).
 1. Import `https://github.com/26rao/DellOS` in Vercel (or run `vercel login` then `vercel deploy --prod`).
-2. Configure environment variables: `TMS_BASE_URL`, `ENABLE_EVAL_HOOKS=true`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (and optional `TMS_API_KEY`, `CRON_SECRET`, `GEMINI_API_KEY`).
-3. **Reminder scheduling note:** `vercel.json` is set to daily (`0 9 * * *`) so it deploys cleanly on **Vercel Hobby**. Because the default reminder delay is `20` minutes, sub-daily reminder execution requires either **Vercel Pro** (change schedule to `*/10 * * * *`) or an external scheduler (cron-job.org, Upstash QStash, or GitHub Actions) calling `GET /api/cron/reminders` every 10 minutes with `Authorization: Bearer $CRON_SECRET`.
-4. Verify `/api/health` shows `eval_hooks_enabled: true` and `storage_backend: "upstash-redis"`, then test `POST /api/eval/conversations` and `POST /api/eval/conversations/{id}/messages` from separate public requests against a fresh sandbox tenant.
+2. Configure environment variables: `TMS_BASE_URL`, `TMS_API_KEY`, `ENABLE_EVAL_HOOKS=true`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `CRON_SECRET`, `WEBHOOK_SECRET` (and optional `GEMINI_API_KEY` / `OPENAI_API_KEY`).
+3. **Sub-daily polling & reminder scheduling (manual dashboard setup):** Vercel Hobby only permits daily crons, so no cron is configured in `vercel.json`. Create two **Upstash QStash** schedules (`*/10 * * * *`, free tier covers 288 calls/day vs 1,000/day limit) sending `POST` with `Authorization: Bearer <CRON_SECRET>` to:
+   - `https://<your-domain>/api/cron/poll` (NDR polling, Redis-locked)
+   - `https://<your-domain>/api/cron/reminders` (max-1 reminder → ops handoff, Redis-locked)
+4. Verify `/api/health` shows `eval_hooks_enabled: true`, `storage_backend: "upstash-redis"`, `redis_rate_limiter: "upstash-redis"`, and `cron_secret_configured: true`, then test `POST /api/eval/conversations` and `POST /api/eval/conversations/{id}/messages` from separate public requests against a fresh sandbox tenant and open `/` in incognito.
 
 ---
 
@@ -196,5 +200,6 @@ Recommended host: **Vercel** (Next.js App Router).
   - Phase A: reading pilot pack files, probing live TMS sandbox endpoints, drafting [docs/discovery.md](./docs/discovery.md) and [docs/PROGRESS.md](./docs/PROGRESS.md).
   - Phases B–E: scaffolding Next.js + TypeScript + Tailwind, implementing `src/lib/*` (TMS client, store, safety guards, multilingual agent, orchestrator, metrics), API routes, Ops Console (`/`) and simulated chat (`/chat`), integration tests, and the 300-case evaluation harness.
   - Phase F: writing `ARCHITECTURE.md` and `README.md`, verifying typecheck/tests/eval/build.
+  - Follow-up FDE passes: UI redesign (`cbe6bfc`), cancellation/intent-switch/concurrency bug fixes, timing-safe cron/webhook auth, and live mock-TMS end-to-end verification (`30/30` tests).
 - **No fabricated claims:** All evaluation results, test counts, and limitations reported here come directly from runnable commands in this repo. Sample answers are not hard-coded; the deterministic multilingual engine parses intents, dates, slots, addresses, and pincodes from user text and enforces rules in application code.
 - **Competition compliance & submission declaration review REQUIRED:** The submission form includes the statement *"I built this myself and understand every line."* Because AI coding assistance (Google Antigravity / Gemini) wrote substantial scaffolding and code in this repository, **review the hackathon's AI-assistance rules carefully before checking that box or submitting**, and ensure your statement and interview explanation truthfully reflect the AI assistance used and what you personally verified/understand.

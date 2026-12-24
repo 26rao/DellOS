@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAppConfig } from '@/lib/config';
+import { isCronAuthorized } from '@/lib/auth';
 import { getStore } from '@/lib/store';
 import { processAllDueReminders } from '@/lib/orchestrator';
 
@@ -10,12 +11,8 @@ async function run(req: NextRequest) {
   if (cfg.isVercelProd && !cfg.cronSecret) {
     return NextResponse.json({ error: 'CRON_SECRET is required in production.' }, { status: 503 });
   }
-  if (cfg.cronSecret) {
-    const auth = req.headers.get('authorization') || '';
-    const alt = req.headers.get('x-cron-secret') || '';
-    if (auth !== `Bearer ${cfg.cronSecret}` && alt !== cfg.cronSecret) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+  if (cfg.cronSecret && !isCronAuthorized(req)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   const store = getStore();

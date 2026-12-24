@@ -1483,6 +1483,11 @@ export default function DeliveryExceptionsPage() {
                   </div>
                   <p className="mt-1.5 text-[10px] text-slate-400">
                     Simulated web chat channel. Refund, discount, and free-delivery promises are blocked in code.
+                    {!selected.human_takeover && !selected.opted_out && (
+                      <span className="ml-1 font-medium text-amber-700">
+                        Note: automation is still active — click Take over to pause bot replies.
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>

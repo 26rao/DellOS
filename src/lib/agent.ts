@@ -35,9 +35,10 @@ export type AgentDecision =
   | { kind: 'propose_action'; reply: string; pending: PendingAction; draftAddress?: ConversationCase['draft_address'] }
   | { kind: 'confirm_action'; pending: PendingAction }
   | { kind: 'already_scheduled'; existing: { date: string; slot: string }; requested: { date: string; slot: DeliverySlot } }
+  | { kind: 'already_confirmed' }
   | { kind: 'reschedule_change_request'; existing: { date: string; slot: string }; requested: { date: string; slot: DeliverySlot } }
   | { kind: 'dispute_reason'; reply: string }
-  | { kind: 'ask_followup'; reply: string; draftAddress?: ConversationCase['draft_address']; markUnclear?: boolean; needsAttentionReason?: string };
+  | { kind: 'ask_followup'; reply: string; draftAddress?: ConversationCase['draft_address']; markUnclear?: boolean; needsAttentionReason?: string; clearPending?: boolean };
 
 export function normalizeLanguage(lang: string | null | undefined, fallback: Language = 'en'): Language {
   if (!lang) return fallback;
@@ -181,6 +182,65 @@ function isOffTopic(text: string): boolean {
   );
 }
 
+function isNegatedCancel(text: string): boolean {
+  return (
+    /\b(don'?t|do\s+not|never|please\s+don'?t|not\s+to)\s+cancel\b/i.test(text) ||
+    /\b(cancel\s+mat\s+karo|mat\s+cancel\s+karo|cancel\s+nahi\s+karna|cancel\s+nhi\s+karna|wapas\s+mat\s+bhejo|return\s+mat\s+karo)\b/i.test(text) ||
+    /(रद्द\s*मत\s*कर|कैंसल\s*मत\s*कर|वापस\s*मत\s*भेज)/.test(text) ||
+    /(ரத்து\s*செய்ய\s*வேண்டாம்|திருப்பி\s*அனுப்ப\s*வேண்டாம்)/.test(text)
+  );
+}
+
+function isNegatedPrepaid(text: string): boolean {
+  return (
+    /\b(no\s+online|no\s+upi|no\s+prepaid|don'?t\s+want\s+(?:online|upi|prepaid)|do\s+not\s+want\s+(?:online|upi|prepaid)|cod\s+only|cash\s+only)\b/i.test(text) ||
+    /\b(upi\s+nahi|online\s+nahi|prepaid\s+nahi|sirf\s+cash|sirf\s+cod)\b/i.test(text) ||
+    /(ऑनलाइन\s*नहीं|यूपीआई\s*नहीं|प्रीपेड\s*नहीं|सिर्फ\s*कैश)/.test(text) ||
+    /(ஆன்லைன்\s*வேண்டாம்|யுபிஐ\s*இல்லை|ரொக்கம்\s*மட்டும்)/.test(text)
+  );
+}
+
+function extractCancelReason(text: string): string | null {
+  if (/\b(never\s+ordered|did\s+not\s+order|didn'?t\s+order|not\s+ordered)\b/i.test(text) || /\border\s+(?:hi\s+)?nahi\s+kiya\b/i.test(text) || /ऑर्डर\s*नहीं\s*किया/.test(text) || /ஆர்டர்\s*செய்யவில்லை/.test(text)) {
+    return 'not_ordered';
+  }
+  if (/\b(ordered\s+by\s+mistake|placed\s+by\s+mistake|by\s+mistake|wrong\s+order|duplicate\s+order|mistakenly)\b/i.test(text) || /\b(galti\s+se\s+(?:order|ho\s+gaya)|galat\s+order)\b/i.test(text) || /गलती\s*से\s*ऑर्डर/.test(text) || /தவறாக\s*ஆர்டர்/.test(text)) {
+    return 'ordered_by_mistake';
+  }
+  if (/\b(already\s+bought|bought\s+(?:it\s+)?elsewhere|got\s+(?:it\s+)?(?:elsewhere|from\s+somewhere\s+else)|purchased\s+locally|found\s+(?:it\s+)?cheaper)\b/i.test(text) || /\b(kahin\s+aur\s+se\s+le\s+liya|baahar\s+se\s+le\s+liya|pehle\s+hi\s+le\s+liya)\b/i.test(text) || /(कहीं\s*और\s*से\s*ले\s*लिया|बाहर\s*से\s*खरीद)/.test(text) || /வேறு\s*இடத்தில்\s*வாங்கி/.test(text)) {
+    return 'bought_elsewhere';
+  }
+  if (/\b(too\s+late|delayed\s+too\s+much|taking\s+too\s+long|delivery\s+delay|late\s+delivery)\b/i.test(text) || /\b(bahut\s+late|late\s+ho\s+gaya|zyada\s+delay)\b/i.test(text) || /(बहुत\s*देर|देरी\s*हो\s*गई)/.test(text) || /ரொம்ப\s*தாமதம்|தாமதம்/.test(text)) {
+    return 'delivery_delayed';
+  }
+  if (/\b(no\s+longer\s+need|not\s+needed|don'?t\s+need\s+it|dont\s+need\s+it|don'?t\s+want\s+(?:it\s+)?anymore|do\s+not\s+want\s+anymore)\b/i.test(text) || /\b(ab\s+nahi\s+chahiye|ab\s+zaroorat\s+nahi|ab\s+jarurat\s+nahi)\b/i.test(text) || /(अब\s*नहीं\s*चाहिए|ज़रूरत\s*नहीं)/.test(text) || /(இனி\s*தேவையில்லை|இனி\s*வேண்டாம்)/.test(text)) {
+    return 'no_longer_needed';
+  }
+  return null;
+}
+
+function isAffirmativeForPending(text: string, pendingType: PendingAction['type']): boolean {
+  if (isAffirmativeConfirmation(text)) return true;
+  if (isNegatedCancel(text) && pendingType === 'rto') return false;
+  const t = text.trim().toLowerCase();
+  if (pendingType === 'rto') {
+    return (
+      /^(yes|yeah|yep|ok|okay|sure|haan|han|ji|हाँ|हां|ஆம்|சரி)[,!\s।]+(?:please\s+)?(?:cancel|return|rto|send\s+back|mark\s+rto|रद्द|कैंसल|वापस|ரத்து|திருப்பி)/i.test(t) ||
+      /^(?:please\s+)?(?:cancel|confirm\s+cancel|confirm\s+return|confirm\s+rto|mark\s+rto|return\s+it|cancel\s+it|cancel\s+kar\s*do|rto\s+kar\s*do|wapas\s+bhej\s*do|ரத்து\s*செய்|ரத்து\s*செய்யுங்கள்|रद्द\s*कर\s*दो)[!.,।\s]*$/i.test(t)
+    );
+  }
+  if (pendingType === 'prepaid') {
+    return /^(yes|yeah|ok|okay|sure|haan|han|ji|हाँ|हां|ஆம்|சரி)[,!\s।]+(?:please\s+)?(?:send\s+(?:the\s+)?link|switch|pay\s+online|prepaid|link\s+bhej|இணைப்பு)/i.test(t);
+  }
+  if (pendingType === 'reattempt') {
+    return /^(yes|yeah|ok|okay|sure|haan|han|ji|हाँ|हां|ஆம்|சரி)[,!\s।]+(?:please\s+)?(?:reschedule|reattempt|deliver|send|schedule|bhej|அனுப்பு)/i.test(t);
+  }
+  if (pendingType === 'address_update') {
+    return /^(yes|yeah|ok|okay|sure|haan|han|ji|हाँ|हां|ஆம்|சரி)[,!\s।]+(?:please\s+)?(?:update|change|save|address|மாற்று)/i.test(t);
+  }
+  return false;
+}
+
 function isAffirmativeConfirmation(text: string): boolean {
   const t = text.trim().toLowerCase();
   if (isNegativeConfirmation(text)) return false;
@@ -193,29 +253,33 @@ function isAffirmativeConfirmation(text: string): boolean {
 
 function isNegativeConfirmation(text: string): boolean {
   const t = text.trim().toLowerCase();
-  return /^(no|nope|nah|wrong|not correct|incorrect|cancel|change|nahi|nhi|nahin|galat|mat karo|badlo|नहीं|नही|गलत|இல்லை|தவறு)[!.,।\s]*$/i.test(
+  return /^(no|nope|nah|wrong|not correct|incorrect|cancel|change|keep\s+it|nahi|nhi|nahin|galat|mat karo|badlo|नहीं|नही|गलत|இல்லை|தவறு)[!.,।\s]*$/i.test(
     t,
   );
 }
 
 function isRtoRequest(text: string): boolean {
+  if (isNegatedCancel(text)) return false;
+  if (extractCancelReason(text)) return true;
   return (
-    /\b(never\s+ordered|did\s+not\s+order|didn't\s+order|dont\s+want|don't\s+want|do\s+not\s+want|not\s+want|cancel\s+it|cancel\s+order|cancel\s+my\s+order|cancel\s+this|return\s+it|return\s+this|send\s+it\s+back|mark\s+rto|confirm\s+rto|refuse\s+delivery)\b/i.test(
+    /^(?:please\s+)?(?:cancel|return|rto)(?:\s+please)?[!.,।\s]*$/i.test(text.trim()) ||
+    /\b(want\s+to\s+cancel|need\s+to\s+cancel|like\s+to\s+cancel|dont\s+want|don't\s+want|do\s+not\s+want|not\s+want|cancel\s+it|cancel\s+order|cancel\s+my\s+order|cancel\s+this|cancel\s+the\s+order|return\s+it|return\s+this|return\s+the\s+order|send\s+it\s+back|mark\s+rto|confirm\s+rto|refuse\s+delivery)\b/i.test(
       text,
     ) ||
-    /\b(order\s+hi\s+nahi\s+kiya|order\s+nahi\s+kiya|nahi\s+chahiye|nhi\s+chahiye|wapas\s+le\s+jao|wapas\s+bhej|cancel\s+karo|cancel\s+kar\s+do|return\s+karo|mat\s+bhejo)\b/i.test(
+    /\b(nahi\s+chahiye|nhi\s+chahiye|wapas\s+le\s+jao|wapas\s+bhej|cancel\s+karo|cancel\s+kar\s+do|cancel\s+karna\s+hai|cancel\s+kijiye|rto\s+kar\s*do|return\s+karo|return\s+kar\s*do|mat\s+bhejo)\b/i.test(
       text,
     ) ||
-    /(ऑर्डर\s*नहीं\s*किया|नहीं\s*चाहिए|वापस\s*ले\s*जाइए|वापस\s*ले\s*जाओ|वापस\s*कर|रद्द\s*कीजिए|रद्द\s*करो|कैंसल\s*कर)/.test(
+    /(नहीं\s*चाहिए|वापस\s*ले\s*जाइए|वापस\s*ले\s*जाओ|वापस\s*कर|रद्द\s*कीजिए|रद्द\s*करो|कैंसल\s*कर)/.test(
       text,
     ) ||
-    /(ஆர்டர்\s*செய்யவில்லை|இனி\s*வேண்டாம்|வேண்டாம்|ரத்து\s*செய்யுங்கள்|ரத்து\s*செய்|திருப்பி\s*அனுப்புங்கள்)/.test(
+    /(இனி\s*வேண்டாம்|வேண்டாம்|ரத்து\s*செய்யுங்கள்|ரத்து\s*செய்|ரத்து\s*பண்ணு|திருப்பி\s*அனுப்புங்கள்)/.test(
       text,
     )
   );
 }
 
 function isPrepaidRequest(text: string): boolean {
+  if (isNegatedPrepaid(text)) return false;
   return (
     /\b(pay\s+online|online\s+pay|online\s+payment|upi|prepaid|payment\s+link|upi\s+link|pay\s+now|gpay|google\s+pay|phonepe|paytm|net\s*banking|card\s+payment|did\s+not\s+have\s+cash|didn't\s+have\s+cash|no\s+cash)\b/i.test(
       text,
@@ -492,12 +556,20 @@ function msgConfirmPrepaid(lang: Language, codAmount: number): string {
   return m[lang];
 }
 
-function msgConfirmRto(lang: Language, awb: string): string {
+function msgConfirmRto(lang: Language, awb: string, reason?: string | null): string {
+  const reasonEnMap: Record<string, string> = {
+    not_ordered: 'not ordered',
+    ordered_by_mistake: 'ordered by mistake',
+    bought_elsewhere: 'bought elsewhere',
+    delivery_delayed: 'delivery delayed',
+    no_longer_needed: 'no longer needed',
+  };
+  const rText = reason && reasonEnMap[reason] ? ` (${reasonEnMap[reason]})` : '';
   const m: Record<Language, string> = {
-    en: `Please confirm: cancel order ${awb} and return it to origin (RTO)? Reply "Yes, correct" to confirm.`,
-    hinglish: `Confirm karein: order ${awb} cancel karke wapas (RTO) bhej dein? "Haan sahi hai" likhein.`,
-    hi: `कृपया पुष्टि करें: ऑर्डर ${awb} रद्द करके वापस (RTO) भेज दें? पुष्टि के लिए "हाँ, सही है" लिखें।`,
-    ta: `உறுதிப்படுத்தவும்: ஆர்டர் ${awb} ரத்து செய்து திருப்பி அனுப்ப (RTO) வேண்டுமா? உறுதிப்படுத்த "ஆம், சரி" என அனுப்பவும்.`,
+    en: `Please confirm: cancel order ${awb}${rText} and return it to origin (RTO)? Reply "Yes, correct" to confirm.`,
+    hinglish: `Confirm karein: order ${awb}${rText} cancel karke wapas (RTO) bhej dein? "Haan sahi hai" likhein.`,
+    hi: `कृपया पुष्टि करें: ऑर्डर ${awb}${rText} रद्द करके वापस (RTO) भेज दें? पुष्टि के लिए "हाँ, सही है" लिखें।`,
+    ta: `உறுதிப்படுத்தவும்: ஆர்டர் ${awb}${rText} ரத்து செய்து திருப்பி அனுப்ப (RTO) வேண்டுமா? உறுதிப்படுத்த "ஆம், சரி" என அனுப்பவும்.`,
   };
   return m[lang];
 }
@@ -550,6 +622,16 @@ export function msgAlreadyScheduledSameSlot(
     hinglish: `Aapke order ${awb} ki delivery pehle se ${date} (${sl}) ke liye scheduled hai. Purani booking bani hui hai aur koi duplicate booking nahi ki gayi.`,
     hi: `आपके ऑर्डर ${awb} की डिलीवरी पहले से ${date} (${sl}) के लिए तय है। आपकी मौजूदा बुकिंग सुरक्षित है और कोई नई डुप्लीकेट बुकिंग नहीं बनाई गई है।`,
     ta: `உங்கள் ஆர்டர் ${awb} டெலிவரி ஏற்கனவே ${date} (${sl}) அன்று பதிவு செய்யப்பட்டுள்ளது. உங்கள் தற்போதைய பதிவு அப்படியே உள்ளது; இரட்டைப் பதிவு செய்யப்படவில்லை.`,
+  };
+  return m[lang];
+}
+
+export function msgAlreadyConfirmed(lang: Language, awb: string): string {
+  const m: Record<Language, string> = {
+    en: `Your update for order ${awb} is already confirmed — no duplicate change was made.`,
+    hinglish: `Order ${awb} ke liye aapka update pehle hi confirm ho chuka hai — koi duplicate change nahi kiya gaya.`,
+    hi: `ऑर्डर ${awb} के लिए आपका अपडेट पहले ही कन्फ़र्म हो चुका है — कोई डुप्लीकेट बदलाव नहीं किया गया।`,
+    ta: `ஆர்டர் ${awb} குறித்த உங்கள் புதுப்பிப்பு ஏற்கனவே உறுதிப்படுத்தப்பட்டுள்ளது — இரட்டை மாற்றம் செய்யப்படவில்லை.`,
   };
   return m[lang];
 }
@@ -763,12 +845,13 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     };
   }
 
-  // 4. Pending confirmation check.
+  // 4. Pending confirmation check (context-aware across natural phrasing & intent switches).
   if (c.pending_action) {
-    if (isAffirmativeConfirmation(trimmed)) {
+    if (isAffirmativeForPending(trimmed, c.pending_action.type)) {
       if (!brandConfig.allowed_actions.includes(c.pending_action.type)) {
         return {
           kind: 'ask_followup',
+          clearPending: true,
           reply: enforceNoForbiddenPromises(
             msgActionDisabledForBrand(lang, c.brand, c.pending_action.type),
             lang,
@@ -778,13 +861,29 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       }
       return { kind: 'confirm_action', pending: c.pending_action };
     }
-    if (isNegativeConfirmation(trimmed)) {
+    const cancelRtoBackout =
+      c.pending_action.type === 'rto' &&
+      (isNegatedCancel(trimmed) || isNegativeConfirmation(trimmed));
+    const otherReject = c.pending_action.type !== 'rto' && isNegativeConfirmation(trimmed);
+    // Do NOT treat bare "cancel" on non-RTO pending actions as mere negation if customer wants RTO —
+    // let step 6 handle "cancel" as a pivot to RTO.
+    const isCancelPivotFromOther =
+      c.pending_action.type !== 'rto' &&
+      /^(?:please\s+)?(?:cancel|return|rto)(?:\s+please)?[!.,।\s]*$/i.test(trimmed);
+
+    if (cancelRtoBackout || (otherReject && !isCancelPivotFromOther)) {
       c.pending_action = null;
       return {
         kind: 'ask_followup',
+        clearPending: true,
         reply: enforceNoForbiddenPromises(msgAskClarify(lang, c.reason_code), lang),
       };
     }
+  }
+
+  // 4b. Duplicate affirmative confirmation after action already confirmed (e.g. double-tap "Yes, correct").
+  if (!c.pending_action && c.tms_action_confirmed && isAffirmativeConfirmation(trimmed)) {
+    return { kind: 'already_confirmed' };
   }
 
   // 5. Off-topic redirect.
@@ -795,25 +894,40 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     };
   }
 
-  // 6. RTO / Refusal / Not ordered.
-  if (isRtoRequest(trimmed)) {
+  // 6. RTO / Refusal / Cancellation (including multi-turn cancellation reasons after operator or bot prompt).
+  const prevOutbound = [...c.messages].reverse().find((m) => m.role === 'agent' || m.role === 'operator');
+  const prevAskedCancelReason = Boolean(
+    prevOutbound && /\b(why|reason)\b|क्यों|कारण|என்ன\s*காரணம்/i.test(prevOutbound.text),
+  );
+  const cancelReason = extractCancelReason(trimmed);
+  const shouldRouteToRto =
+    !isNegatedCancel(trimmed) &&
+    (isRtoRequest(trimmed) ||
+      Boolean(
+        cancelReason &&
+          (c.pending_action?.type === 'rto' || prevAskedCancelReason || c.reason_code === 'CUSTOMER_REFUSED'),
+      ));
+
+  if (shouldRouteToRto) {
     if (!brandConfig.allowed_actions.includes('rto')) {
       return {
         kind: 'ask_followup',
+        clearPending: true,
         reply: enforceNoForbiddenPromises(msgActionDisabledForBrand(lang, c.brand, 'RTO'), lang),
         needsAttentionReason: 'brand_policy_disallows_rto',
       };
     }
-    const payload = { reason: /not\s+ordered|never\s+ordered|nahi\s+kiya|ऑर्डर\s*नहीं|ஆர்டர்\s*செய்யவில்லை/i.test(trimmed) ? 'not_ordered' : 'customer_refused' };
+    const reason = cancelReason || c.pending_action?.payload.reason || 'customer_refused';
+    const payload = { reason };
     const pending: PendingAction = {
       type: 'rto',
       payload,
       idempotency_key: makeIdempotencyKey(c.awb, 'rto', payload),
-      summary_text: `Confirm RTO (${payload.reason})`,
+      summary_text: `Confirm RTO (${reason})`,
     };
     return {
       kind: 'propose_action',
-      reply: enforceNoForbiddenPromises(msgConfirmRto(lang, c.awb), lang),
+      reply: enforceNoForbiddenPromises(msgConfirmRto(lang, c.awb, reason), lang),
       pending,
     };
   }
@@ -823,6 +937,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     if (!brandConfig.allowed_actions.includes('prepaid')) {
       return {
         kind: 'ask_followup',
+        clearPending: true,
         reply: enforceNoForbiddenPromises(msgActionDisabledForBrand(lang, c.brand, 'prepaid switch'), lang),
         needsAttentionReason: 'brand_policy_disallows_prepaid',
       };
@@ -849,6 +964,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     if (!brandConfig.allowed_actions.includes('address_update')) {
       return {
         kind: 'ask_followup',
+        clearPending: true,
         reply: enforceNoForbiddenPromises(msgActionDisabledForBrand(lang, c.brand, 'address update'), lang),
         needsAttentionReason: 'brand_policy_disallows_address_update',
       };
@@ -870,6 +986,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       if (!isValidPincodeFormat(merged.pincode)) {
         return {
           kind: 'ask_followup',
+          clearPending: true,
           reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, false), lang),
           draftAddress: { ...merged, pincode: undefined },
         };
@@ -879,6 +996,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
         if (!res.valid) {
           return {
             kind: 'ask_followup',
+            clearPending: true,
             reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, false), lang),
             draftAddress: { ...merged, pincode: undefined },
           };
@@ -886,6 +1004,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
         if (!res.serviceable) {
           return {
             kind: 'ask_followup',
+            clearPending: true,
             reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, true), lang),
             draftAddress: { ...merged, pincode: undefined },
           };
@@ -896,6 +1015,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     if (missing.length > 0) {
       return {
         kind: 'ask_followup',
+        clearPending: true,
         reply: enforceNoForbiddenPromises(msgAskMissingAddress(lang, missing), lang),
         draftAddress: merged,
       };
@@ -928,6 +1048,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
   if (dateEx.invalidReason) {
     return {
       kind: 'ask_followup',
+      clearPending: true,
       reply: enforceNoForbiddenPromises(
         msgInvalidDate(lang, dateEx.invalidReason, getValidReattemptDates(now)),
         lang,
@@ -938,6 +1059,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
   if (slotEx.unsupported) {
     return {
       kind: 'ask_followup',
+      clearPending: true,
       reply: enforceNoForbiddenPromises(
         lang === 'en'
           ? 'Sorry, night deliveries are not available. Please choose morning, afternoon, or evening.'
@@ -951,6 +1073,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     if (!brandConfig.allowed_actions.includes('reattempt')) {
       return {
         kind: 'ask_followup',
+        clearPending: true,
         reply: enforceNoForbiddenPromises(msgActionDisabledForBrand(lang, c.brand, 're-attempt'), lang),
         needsAttentionReason: 'brand_policy_disallows_reattempt',
       };
@@ -962,6 +1085,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     if (!chosenSlot) {
       return {
         kind: 'ask_followup',
+        clearPending: true,
         reply: enforceNoForbiddenPromises(
           lang === 'en'
             ? `Got it, ${chosenDate}. Which time slot works best: morning, afternoon, or evening?`

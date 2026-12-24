@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAppConfig } from '@/lib/config';
+import { safeTokenEqual } from '@/lib/auth';
 import { getStore } from '@/lib/store';
 import { startConversationFromNdr } from '@/lib/orchestrator';
 import { safeLog } from '@/lib/safety';
@@ -14,7 +15,7 @@ export async function POST(req: NextRequest) {
   }
   if (cfg.webhookSecret) {
     const provided = req.headers.get('x-webhook-secret') || '';
-    if (provided !== cfg.webhookSecret) {
+    if (!safeTokenEqual(provided, cfg.webhookSecret)) {
       return NextResponse.json({ error: 'Invalid webhook secret.' }, { status: 401 });
     }
   }

@@ -15,6 +15,7 @@ import {
   decideAgentTurn,
   msgActionConfirmed,
   msgActionUncertain,
+  msgAlreadyConfirmed,
   msgAlreadyScheduledSameSlot,
   msgOptOutConfirmation,
   msgRescheduleChangeHandoff,
@@ -237,7 +238,30 @@ async function resolveTmsClientForCase(c: ConversationCase, override?: TmsClient
   return new TmsClient({ apiKey: key });
 }
 
+// ponytail: in-process per-conversation serialization avoids concurrent lost updates on one isolate.
+// Cross-isolate concurrent writes still remain TMS-safe via deterministic semantic Idempotency-Key.
+const CASE_QUEUES_KEY = '__dellos_case_queues_v1__';
+function withCaseQueue<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
+  const g = globalThis as Record<string, unknown>;
+  if (!g[CASE_QUEUES_KEY]) g[CASE_QUEUES_KEY] = new Map<string, Promise<unknown>>();
+  const map = g[CASE_QUEUES_KEY] as Map<string, Promise<unknown>>;
+  const prev = map.get(conversationId) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  map.set(conversationId, next);
+  return next.finally(() => {
+    if (map.get(conversationId) === next) map.delete(conversationId);
+  });
+}
+
 export async function handleCustomerMessage(
+  conversationId: string,
+  rawText: string,
+  opts?: { tmsClientOverride?: TmsClient; now?: Date },
+): Promise<{ caseRecord: ConversationCase; messages: Array<{ text: string }> }> {
+  return withCaseQueue(conversationId, () => handleCustomerMessageUnlocked(conversationId, rawText, opts));
+}
+
+async function handleCustomerMessageUnlocked(
   conversationId: string,
   rawText: string,
   opts?: { tmsClientOverride?: TmsClient; now?: Date },
@@ -409,6 +433,7 @@ export async function handleCustomerMessage(
     addTimeline(c, 'agent', 'CONFIRMATION_REQUESTED', decision.pending.summary_text || decision.pending.type, 'info');
     replies.push({ text: decision.reply });
   } else if (decision.kind === 'ask_followup') {
+    if (decision.clearPending) c.pending_action = null;
     if (decision.draftAddress !== undefined) c.draft_address = decision.draftAddress;
     let replyText = decision.reply;
 
@@ -431,13 +456,24 @@ export async function handleCustomerMessage(
       c.handoff_summary = `Escalated: ${decision.needsAttentionReason}. Last intent unresolved.`;
       c.next_recommended_action = 'Operator takeover recommended.';
       addTimeline(c, 'safety', 'NEEDS_ATTENTION', c.handoff_summary, 'warn');
-    } else {
+    } else if (!c.tms_action_confirmed) {
       c.status = 'AWAITING_CUSTOMER';
     }
 
     replyText = enforceNoForbiddenPromises(replyText, c.language);
     addMessage(c, 'agent', replyText, { type: 'followup' });
     replies.push({ text: replyText });
+  } else if (decision.kind === 'already_confirmed') {
+    addTimeline(
+      c,
+      'safety',
+      'DUPLICATE_CONFIRMATION_IGNORED',
+      'Ignored duplicate confirmation after action was already confirmed (0 duplicate TMS calls).',
+      'ok',
+    );
+    const text = enforceNoForbiddenPromises(msgAlreadyConfirmed(c.language, c.awb), c.language);
+    addMessage(c, 'agent', text, { type: 'already_confirmed' });
+    replies.push({ text });
   } else if (decision.kind === 'already_scheduled') {
     const { existing, requested } = decision;
     let verifiedInTms = false;
@@ -575,7 +611,10 @@ export async function handleCustomerMessage(
                 ? 'RESOLVED_PREPAID'
                 : 'RESOLVED_RTO';
         c.handoff_summary = `TMS-confirmed ${action.type}${writeRes.reconciled ? ' (reconciled after lost response)' : ''}.`;
-        c.next_recommended_action = 'Monitor next courier attempt outcome.';
+        c.next_recommended_action =
+          action.type === 'rto'
+            ? 'Monitor return-to-origin (RTO) transit.'
+            : 'Monitor next courier attempt outcome.';
 
         addTimeline(
           c,
@@ -828,7 +867,9 @@ export async function sendOperatorMessage(conversationId: string, text: string, 
     blockedPromise ? 'OPERATOR_MSG_FILTERED' : 'OPERATOR_MSG_SENT',
     blockedPromise
       ? `${operatorName} message blocked by promise guard and replaced with safe reply.`
-      : `${operatorName} sent manual reply.`,
+      : c.human_takeover
+        ? `${operatorName} sent manual reply (automation paused).`
+        : `${operatorName} sent manual reply (note: automation still active).`,
     blockedPromise ? 'warn' : 'ok',
   );
   c.updated_at = new Date().toISOString();

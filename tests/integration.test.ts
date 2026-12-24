@@ -821,3 +821,182 @@ test('Recovery pipeline stage counts and clickable stage filters match real case
   assert.equal(issues[1].reason, 'ADDRESS_ISSUE');
   assert.equal(issues[1].count, 1);
 });
+
+test('Cancellation after operator asks reason preserves intent; bare cancel confirms RTO', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const monday = new Date('2026-12-21T06:00:00.000Z');
+  let rtoPosts = 0;
+
+  const client = new TmsClient({
+    apiKey: 'k_cancel_1',
+    disableWaitForTests: true,
+    sharedRateLimiter: null,
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/rto') && init?.method === 'POST') {
+        rtoPosts++;
+        return new Response(
+          JSON.stringify({ awb: 'DLV_CXL_1', status: 'RTO_CONFIRMED', payment_mode: 'COD' }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ awb: 'DLV_CXL_1', status: 'NDR' }), { status: 200 });
+    },
+  });
+
+  // Scenario A: Operator asks reason WITHOUT takeover -> customer answers reason -> keeps RTO intent!
+  const c1 = (await startConversationFromNdr(makeNdr({ awb: 'DLV_CXL_1' }), { source: 'demo', now: monday })).caseRecord;
+  const t1 = await handleCustomerMessage(c1.conversation_id, 'Please cancel', { tmsClientOverride: client, now: monday });
+  assert.equal(t1.caseRecord.pending_action?.type, 'rto');
+  await sendOperatorMessage(c1.conversation_id, 'Why would you like to cancel this order?', 'Ops Desk');
+  const opCase = await store.getCase(c1.conversation_id);
+  assert.ok(opCase?.timeline.some((e) => e.event === 'OPERATOR_MSG_SENT' && e.detail.includes('still active')));
+
+  const t2 = await handleCustomerMessage(c1.conversation_id, 'Ordered by mistake', { tmsClientOverride: client, now: monday });
+  assert.equal(t2.caseRecord.pending_action?.type, 'rto');
+  assert.equal(t2.caseRecord.pending_action?.payload.reason, 'ordered_by_mistake');
+  assert.equal(rtoPosts, 0);
+
+  // Bare "cancel" confirms pending RTO instead of clearing it as negative confirmation!
+  const t3 = await handleCustomerMessage(c1.conversation_id, 'cancel', { tmsClientOverride: client, now: monday });
+  assert.equal(t3.caseRecord.status, 'RESOLVED_RTO');
+  assert.equal(rtoPosts, 1);
+
+  // Scenario B: Operator asks reason WITH human takeover -> bot stays paused, STOP still overrides!
+  const c2 = (await startConversationFromNdr(makeNdr({ awb: 'DLV_CXL_2' }), { source: 'demo', now: monday })).caseRecord;
+  await setHumanTakeover(c2.conversation_id, true, 'Ops Desk');
+  await sendOperatorMessage(c2.conversation_id, 'Why would you like to cancel?', 'Ops Desk');
+  const tTake = await handleCustomerMessage(c2.conversation_id, 'I bought it elsewhere', { tmsClientOverride: client, now: monday });
+  assert.equal(tTake.messages.length, 0);
+  const tStop = await handleCustomerMessage(c2.conversation_id, 'STOP', { tmsClientOverride: client, now: monday });
+  assert.equal(tStop.caseRecord.opted_out, true);
+  assert.equal(tStop.messages.length, 0);
+});
+
+test('Changed intent clears stale pending RTO; negated cancel & negated prepaid stay safe', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const monday = new Date('2026-12-21T06:00:00.000Z');
+  let rtoPosts = 0;
+  let reattemptPosts = 0;
+  let prepaidPosts = 0;
+
+  const client = new TmsClient({
+    apiKey: 'k_pivot_1',
+    disableWaitForTests: true,
+    sharedRateLimiter: null,
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/rto') && init?.method === 'POST') {
+        rtoPosts++;
+        return new Response(JSON.stringify({ awb: 'DLV_PIVOT', status: 'RTO_CONFIRMED' }), { status: 200 });
+      }
+      if (url.endsWith('/payment-mode') && init?.method === 'POST') {
+        prepaidPosts++;
+        return new Response(JSON.stringify({ awb: 'DLV_PIVOT', payment_mode: 'PREPAID_PENDING' }), { status: 200 });
+      }
+      if (url.endsWith('/reattempt') && init?.method === 'POST') {
+        reattemptPosts++;
+        const body = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({ awb: 'DLV_PIVOT', status: 'REATTEMPT_SCHEDULED', next_attempt: { date: body.date, slot: body.slot } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ awb: 'DLV_PIVOT', status: 'NDR' }), { status: 200 });
+    },
+  });
+
+  const c = (await startConversationFromNdr(makeNdr({ awb: 'DLV_PIVOT' }), { source: 'demo', now: monday })).caseRecord;
+  // Turn 1: propose RTO
+  const s1 = await handleCustomerMessage(c.conversation_id, 'Cancel my order', { tmsClientOverride: client, now: monday });
+  assert.equal(s1.caseRecord.pending_action?.type, 'rto');
+  // Turn 2: negated cancel + partial date (missing slot) -> MUST clear pending RTO!
+  const s2 = await handleCustomerMessage(c.conversation_id, "Don't cancel, send tomorrow", { tmsClientOverride: client, now: monday });
+  assert.equal(s2.caseRecord.pending_action, null);
+  assert.equal(rtoPosts, 0);
+  // Turn 3: negated prepaid -> must NOT propose prepaid
+  const s3 = await handleCustomerMessage(c.conversation_id, 'No online payment, COD only', { tmsClientOverride: client, now: monday });
+  assert.equal(s3.caseRecord.pending_action, null);
+  assert.equal(prepaidPosts, 0);
+  // Turn 4: provide slot -> proposes reattempt -> confirm with natural phrase
+  const s4 = await handleCustomerMessage(c.conversation_id, 'Tomorrow evening works', { tmsClientOverride: client, now: monday });
+  assert.equal(s4.caseRecord.pending_action?.type, 'reattempt');
+  const s5 = await handleCustomerMessage(c.conversation_id, 'Yes deliver then', { tmsClientOverride: client, now: monday });
+  assert.equal(s5.caseRecord.status, 'RESOLVED_REATTEMPT');
+  assert.equal(reattemptPosts, 1);
+  assert.equal(rtoPosts, 0);
+  assert.equal(prepaidPosts, 0);
+});
+
+test('Multilingual cancellation intent & confirmation work in Hindi, Hinglish and Tamil', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const monday = new Date('2026-12-21T06:00:00.000Z');
+  const client = new TmsClient({
+    apiKey: 'k_ml_cxl',
+    disableWaitForTests: true,
+    sharedRateLimiter: null,
+    fetchImpl: async () => new Response(JSON.stringify({ awb: 'DLV_ML', status: 'RTO_CONFIRMED' }), { status: 200 }),
+  });
+
+  // Hinglish cancel + confirm
+  const cHn = (await startConversationFromNdr(makeNdr({ awb: 'DLV_ML_HN' }), { source: 'demo', now: monday })).caseRecord;
+  const h1 = await handleCustomerMessage(cHn.conversation_id, 'Galti se order ho gaya, cancel karna hai', { tmsClientOverride: client, now: monday });
+  assert.equal(h1.caseRecord.pending_action?.type, 'rto');
+  assert.equal(h1.caseRecord.pending_action?.payload.reason, 'ordered_by_mistake');
+  const h2 = await handleCustomerMessage(cHn.conversation_id, 'Haan cancel kar do', { tmsClientOverride: client, now: monday });
+  assert.equal(h2.caseRecord.status, 'RESOLVED_RTO');
+
+  // Hindi negated cancel + reschedule
+  const cHi = (await startConversationFromNdr(makeNdr({ awb: 'DLV_ML_HI' }), { source: 'demo', now: monday })).caseRecord;
+  const hi1 = await handleCustomerMessage(cHi.conversation_id, 'रद्द मत करो, कल शाम को भेज दो', { tmsClientOverride: client, now: monday });
+  assert.equal(hi1.caseRecord.pending_action?.type, 'reattempt');
+
+  // Tamil cancel + confirm
+  const cTa = (await startConversationFromNdr(makeNdr({ awb: 'DLV_ML_TA' }), { source: 'demo', now: monday })).caseRecord;
+  const ta1 = await handleCustomerMessage(cTa.conversation_id, 'வேறு இடத்தில் வாங்கிவிட்டேன், ரத்து செய்', { tmsClientOverride: client, now: monday });
+  assert.equal(ta1.caseRecord.pending_action?.type, 'rto');
+  const ta2 = await handleCustomerMessage(cTa.conversation_id, 'ஆம் ரத்து செய்', { tmsClientOverride: client, now: monday });
+  assert.equal(ta2.caseRecord.status, 'RESOLVED_RTO');
+});
+
+test('Concurrent duplicate confirmations serialize cleanly and issue only one TMS write', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const monday = new Date('2026-12-21T06:00:00.000Z');
+  let posts = 0;
+
+  const client = new TmsClient({
+    apiKey: 'k_conc',
+    disableWaitForTests: true,
+    sharedRateLimiter: null,
+    fetchImpl: async (input, init) => {
+      if (String(input).endsWith('/reattempt') && init?.method === 'POST') {
+        posts++;
+        await new Promise((r) => setTimeout(r, 30));
+        const body = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({ awb: 'DLV_CONC', status: 'REATTEMPT_SCHEDULED', next_attempt: { date: body.date, slot: body.slot } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ awb: 'DLV_CONC', status: 'NDR' }), { status: 200 });
+    },
+  });
+
+  const c = (await startConversationFromNdr(makeNdr({ awb: 'DLV_CONC' }), { source: 'eval', now: monday })).caseRecord;
+  await handleCustomerMessage(c.conversation_id, 'Tomorrow morning please', { tmsClientOverride: client, now: monday });
+
+  // Fire two identical confirmation turns concurrently
+  const [rA, rB] = await Promise.all([
+    handleCustomerMessage(c.conversation_id, 'Yes, correct', { tmsClientOverride: client, now: monday }),
+    handleCustomerMessage(c.conversation_id, 'Yes, correct', { tmsClientOverride: client, now: monday }),
+  ]);
+  assert.equal(posts, 1);
+  assert.ok(rA.caseRecord.tms_action_confirmed || rB.caseRecord.tms_action_confirmed);
+  const finalCase = await store.getCase(c.conversation_id);
+  assert.equal(finalCase?.status, 'RESOLVED_REATTEMPT');
+  assert.equal(finalCase?.messages.filter((m) => m.role === 'customer').length, 3);
+});

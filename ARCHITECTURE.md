@@ -69,7 +69,8 @@ Stored in either **Upstash Redis REST** (for durable cross-instance state on Ver
 - **Trade-off:** Highly unusual/idiomatic free text benefits from enabling the optional LLM fallback.
 
 ### 4. Global Safety Enforced in Application Code
-- **PII masking:** Phones, emails, 6-digit pincodes, street addresses, and Bearer keys are redacted in logs and LLM prompts (verified via fetch-intercept test). `sanitizeCase` also strips `customer_phone_raw`, `eval_tms_api_key_ref`, and redacts `address.line1` / `landmark` (plus `draft_address` and `pending_action` street fields) in all `/api/cases/**` HTTP responses.
+- **PII masking:** Phones, emails, 6-digit pincodes, street addresses, and Bearer keys are redacted in logs and LLM prompts (verified via fetch-intercept test). `sanitizeCase` strips `customer_phone_raw`, `eval_tms_api_key_ref`, and redacts `address.line1` / `landmark` (plus `draft_address` and `pending_action` street fields) in all `/api/cases/**` HTTP responses. *(Residual demo risk: `messages[]` remain unmasked so Ops Console operators can read the simulated chat; production must add SSO/RBAC and avoid real PII in open demos.)*
+- **Timing-safe machine auth & serialization:** `/api/cron/poll`, `/api/cron/reminders`, and `/api/tms/webhook` validate secrets using `crypto.timingSafeEqual` (`isCronAuthorized` / `safeTokenEqual`). In-process per-conversation queueing serializes concurrent turns on one isolate, while deterministic semantic `Idempotency-Key` protects against cross-isolate duplicate writes.
 - **Forbidden promises:** Both bot replies and manual operator replies pass through `enforceNoForbiddenPromises` blocking affirmative refund/discount/cashback/free-delivery promises across EN/Hinglish/HI/TA while allowing polite refusals.
 - **STOP policy conflict (explicitly documented):**
   - Client brief: *"Customers who say STOP must not be messaged again."*
