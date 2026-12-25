@@ -2,6 +2,14 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Scheduler readiness follow-up
+
+- Started from clean `main` at `f2d1d41`. Re-read the pilot brief and verified the discovery note source still matches the two-page Chrome print. At the start of the review, public health reported reachable shared Redis and enabled evaluator hooks, with address protection and the polling key both absent.
+- Reproduced and fixed three issues with synthetic data. An invalid Redis decision no longer grants a TMS request. A failed import waits for its in-flight siblings before the next poll can retry. Cases already ineligible for reminders stay outside the batch cap.
+- Simulated a stable 2,000-case backlog. It took 20 polls and 59 feed reads, imported 2,000 unique cases, refreshed 950 existing rows, and reset the cursor. A five-minute cadence models about 100 minutes of intake with retries and service latency excluded. Live scheduler timing remains unverified. Test and production environments retain the same per-key request limit.
+- Six targeted checks, typecheck, all 49 tests and production build passed. The supplied 300-case evaluation had 285 passes, zero failures and 15 STOP-policy conflicts. Local authenticated scheduler HTTP exercised cursor progress, replay deduplication, one reminder followed by handoff, and cancellation on reply or STOP.
+- Chrome verified the judge flow through private address review, separate-session denial, invalid and unserviceable pincodes, stale confirmation rejection and exact mock-TMS write-back. The 390-pixel touch layout passed. The reattempt appeared in History with the recorded customer confirmation and TMS evidence. Actual hosted address write-back still needs the Production key.
+
 ## Competition audit
 
 - Started from clean `main` at `4077764`. The discovery note at `docs/discovery.md` includes the users, workflow, scope, pilot targets, risks, STOP conflict and week-one measurement. Its A4 print was verified at two pages.
