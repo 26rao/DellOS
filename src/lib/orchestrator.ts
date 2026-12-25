@@ -947,7 +947,8 @@ export async function processAllDueReminders(now: Date = new Date()) {
   const store = getStore();
   const cases = await store.listCases();
   const dueAt = (c: ConversationCase) => Date.parse((c.reminder_sent ? c.handoff_due_at : c.reminder_due_at) ?? '');
-  const due = cases.filter((c) => dueAt(c) <= now.getTime()).sort((a, b) => dueAt(a) - dueAt(b));
+  const due = cases.filter((c) => getReminderAction(c, now.getTime()).action !== 'skipped')
+    .sort((a, b) => dueAt(a) - dueAt(b));
   const summary = { checked: cases.length, reminders_sent: 0, handed_to_ops: 0, skipped: cases.length - due.length, busy: 0 };
   for (let offset = 0; offset < due.length && offset < 100; offset += 10) {
     await Promise.all(due.slice(offset, offset + 10).map(async (c) => {
@@ -992,13 +993,16 @@ export async function pollTmsOpenNdrs(opts?: {
     const { data, nextPage } = await client.readOpenNdrPages({ maxPages: 1, perPage, page });
     fetched += data.length;
     for (let offset = 0; offset < data.length; offset += 8) {
-      await Promise.all(data.slice(offset, offset + 8).map(async (ndr) => {
+      const results = await Promise.allSettled(data.slice(offset, offset + 8).map(async (ndr) => {
         const res = await startConversationFromNdr(ndr, {
           source: 'poll', tmsApiKey: apiKey, demoSessionId: opts?.demoSessionId, skipIfExists: true,
         });
         if (res.deduplicated) deduplicated++;
         else created++;
       }));
+      // Keep the poll lease until every started import has settled. Resume this page on retry.
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
     }
     return nextPage;
   }

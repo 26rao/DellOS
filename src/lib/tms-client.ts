@@ -200,7 +200,7 @@ export class TmsClient {
       const blockKey = `dellos:rl:block:${this.keyHash}`;
       for (let attempt = 0; attempt < 20; attempt++) {
         try {
-          const result = await this.redisCmd<[number, number]>([
+          const result = await this.redisCmd<unknown>([
             'EVAL',
             REDIS_RATE_LIMIT_LUA,
             2,
@@ -209,9 +209,12 @@ export class TmsClient {
             this.rateLimitPerMinute,
             60_000,
           ]);
-          const allowed = Number(result?.[0] ?? 1) === 1;
-          if (allowed) return;
-          const waitMs = Math.min(10_000, Math.max(50, Number(result?.[1] ?? 250)));
+          if (!Array.isArray(result) || (result[0] !== 0 && result[0] !== 1)
+              || !Number.isFinite(result[1]) || result[1] < 0) {
+            throw new Error('Redis rate limiter returned an invalid decision.');
+          }
+          if (result[0] === 1) return;
+          const waitMs = Math.min(10_000, Math.max(50, result[1]));
           safeLog('info', 'tms.shared_rate_limit_wait', { keyHash: this.keyHash, waitMs });
           await this.wait(waitMs);
         } catch (err) {

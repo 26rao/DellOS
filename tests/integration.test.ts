@@ -10,6 +10,7 @@ import { TmsClient, makeIdempotencyKey } from '../src/lib/tms-client';
 import {
   handleCustomerMessage,
   pollTmsOpenNdrs,
+  processAllDueReminders,
   processCaseReminder,
   sendOperatorMessage,
   setHumanTakeover,
@@ -32,7 +33,7 @@ import {
   validateReattemptDate,
 } from '../src/lib/safety';
 import { computeMetrics } from '../src/lib/metrics';
-import type { ChatMessage, TmsNdrEvent, TmsShipment, CaseStatus } from '../src/lib/types';
+import type { ChatMessage, ConversationCase, TmsNdrEvent, TmsShipment, CaseStatus } from '../src/lib/types';
 
 process.env.ADDRESS_DATA_KEY = randomBytes(32).toString('base64');
 
@@ -1514,4 +1515,97 @@ test('Interrupted scheduled poll resumes at the first incomplete page without du
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test('An incomplete shared limiter response cannot spend TMS quota', async (t) => {
+  const previous = process.env.REQUIRE_SHARED_REDIS;
+  process.env.REQUIRE_SHARED_REDIS = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.REQUIRE_SHARED_REDIS;
+    else process.env.REQUIRE_SHARED_REDIS = previous;
+  });
+  let tmsRequests = 0;
+  const client = new TmsClient({
+    apiKey: 'synthetic-limiter-contract',
+    fetchImpl: async () => {
+      tmsRequests++;
+      return Response.json({ valid: true, serviceable: true });
+    },
+    sharedRateLimiter: {
+      url: 'https://redis.example.test', token: 'synthetic',
+      fetchImpl: async () => Response.json({ result: null }),
+    },
+  });
+  await assert.rejects(client.checkPincode('400013'), { status: 503, code: 'RATE_LIMITER_UNAVAILABLE' });
+  assert.equal(tmsRequests, 0);
+});
+
+test('A failed import waits for its in-flight siblings before a poll can retry', { timeout: 5000 }, async (t) => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let failing = true;
+  const save = store.saveCase.bind(store);
+  t.mock.method(store, 'saveCase', async (c: ConversationCase) => {
+    if (failing && c.awb === 'WAITING-IMPORT') {
+      started.resolve();
+      await release.promise;
+    }
+    if (failing && c.awb === 'FAILED-IMPORT') {
+      await started.promise;
+      throw new Error('Synthetic storage interruption');
+    }
+    await save(c);
+  });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: [
+      makeNdr({ awb: 'FAILED-IMPORT', ndr_id: 'FAILED-IMPORT' }),
+      makeNdr({ awb: 'WAITING-IMPORT', ndr_id: 'WAITING-IMPORT' }),
+    ],
+    next_page: null,
+  }));
+
+  const options = { apiKey: 'synthetic-partial-page', maxPages: 3, perPage: 50, scheduled: true };
+  let completed = false;
+  const first = assert.rejects(pollTmsOpenNdrs(options), /Synthetic storage interruption/)
+    .then(() => { completed = true; });
+  await started.promise;
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(completed, false);
+  } finally {
+    release.resolve();
+  }
+  await first;
+  assert.equal((await store.listCases()).length, 1);
+  failing = false;
+  const retry = await pollTmsOpenNdrs(options);
+  assert.equal(retry.created, 1);
+  assert.equal(retry.deduplicated, 1);
+  assert.equal((await store.listCases()).length, 2);
+});
+
+test('Stale ineligible timers cannot crowd a due reminder out of the first batch', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const start = new Date('2026-12-24T08:00:00Z');
+  const now = new Date('2026-12-24T09:00:00Z');
+  const { caseRecord } = await startConversationFromNdr(makeNdr(), { source: 'demo', now: start });
+  for (let n = 0; n < 100; n++) {
+    await store.saveCase({
+      ...caseRecord,
+      conversation_id: `legacy-reminder-${n}`,
+      ndr_id: `legacy-reminder-${n}`,
+      awb: `legacy-reminder-${n}`,
+      human_takeover: true,
+      reminder_due_at: start.toISOString(),
+    });
+  }
+
+  const sweep = await processAllDueReminders(now);
+  assert.equal(sweep.reminders_sent, 1);
+  assert.equal(sweep.skipped, 100);
+  assert.equal((await store.getCase(caseRecord.conversation_id))?.status, 'REMINDER_SENT');
 });
