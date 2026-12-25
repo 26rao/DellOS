@@ -2,11 +2,25 @@ import type { ConversationCase, DeliverySlot, Language } from './types';
 
 /** Strip raw phone, ephemeral TMS key refs, and raw street address lines before returning cases over HTTP APIs. */
 export function sanitizeCase(c: ConversationCase) {
-  const { customer_phone_raw: _omitPhone, eval_tms_api_key_ref: _omitKey, ...rest } = c;
+  const { customer_phone_raw: _omitPhone, eval_tms_api_key_ref: _omitKey, demo_session_id: _omitSession, ...rest } = c;
   void _omitPhone;
   void _omitKey;
+  void _omitSession;
+  const addressParts = [c.address?.line1, c.address?.landmark, c.draft_address?.line1, c.draft_address?.landmark,
+    c.pending_action?.payload.line1, c.pending_action?.payload.landmark]
+    .filter((part): part is string => typeof part === 'string' && part.trim().length > 2);
+  const maskText = (value: string | null | undefined) => {
+    if (!value) return value;
+    let result = value;
+    for (const part of addressParts) result = result.replaceAll(part, '[ADDRESS_REDACTED]');
+    return maskPiiInText(result);
+  };
   return {
     ...rest,
+    messages: rest.messages.map((m) => ({ ...m, text: maskText(m.text) ?? '' })),
+    courier_remark: maskText(rest.courier_remark) ?? '',
+    handoff_summary: maskText(rest.handoff_summary),
+    next_recommended_action: maskText(rest.next_recommended_action),
     address: rest.address
       ? {
           ...rest.address,
@@ -25,7 +39,7 @@ export function sanitizeCase(c: ConversationCase) {
       rest.pending_action?.type === 'address_update'
         ? {
             ...rest.pending_action,
-            summary_text: rest.pending_action.summary_text ? maskPiiInText(rest.pending_action.summary_text) : undefined,
+            summary_text: 'Confirm address correction',
             payload: {
               ...rest.pending_action.payload,
               line1: rest.pending_action.payload.line1 ? '[ADDRESS_REDACTED]' : undefined,
@@ -109,7 +123,8 @@ export function isStopRequest(raw: string): boolean {
   // Hinglish / EN explicit messaging opt-out phrases
   if (
     /\bstop\s+(?:bhejna|message|messaging|messages|msg|sms|whatsapp|sending|texting|contacting|calling)\b/i.test(t) ||
-    /\b(?:bhejna|message|msg|sms|whatsapp)\s+band\s+karo\b/i.test(t) ||
+    /\b(?:bhejna|messages?|msgs?|sms|whatsapp)\s+band\s+(?:kar(?:o|do)|kijiye)\b/i.test(t) ||
+    /\b(?:messages?|msgs?|sms|whatsapp)\s+(?:mat\s+bhej\w*|bhejna\s+band\s+kar\w*)\b/i.test(t) ||
     /\b(?:do\s+not|don't|dont)\s+(?:message|text|contact|whatsapp|sms)\s+(?:me|again)\b/i.test(t) ||
     /\bno\s+more\s+(?:messages|texts|sms|whatsapp)\b/i.test(t) ||
     /\b(?:unsubscribe|opt[\s-]?out|remove\s+my\s+number|dnd)\b/i.test(t)
@@ -121,11 +136,11 @@ export function isStopRequest(raw: string): boolean {
     if (t.split(/\s+/).length <= 4) return true;
   }
   // Hindi script opt-out
-  if (/(मैसेज|संदेश|भेजना)\s*(बंद|रोक|मत\s*कर)/.test(raw) || /स्टॉप/.test(raw) || /संपर्क\s*मत\s*कर/.test(raw)) {
+  if (/(मैसेज|संदेश|भेजना)\s*(बंद|रोक|मत\s*(?:कर|भेज))/.test(raw) || /स्टॉप/.test(raw) || /संपर्क\s*मत\s*कर/.test(raw)) {
     return true;
   }
   // Tamil script opt-out
-  if (/(செய்தி|மெசேஜ்)\s*(அனுப்ப\s*வேண்டாம்|நிறுத்து|நிறுத்தவும்)/.test(raw) || /இனி\s*அனுப்ப\s*வேண்டாம்/.test(raw)) {
+  if (/(செய்தி|மெசேஜ்)\s*(அனுப்ப\s*வேண்டாம்|அனுப்பாதீர்கள்|நிறுத்து|நிறுத்தவும்)/.test(raw) || /இனி\s*அனுப்ப\s*வேண்டாம்/.test(raw)) {
     return true;
   }
   return false;

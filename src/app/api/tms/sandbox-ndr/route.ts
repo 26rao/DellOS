@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { allowSandboxCreate } from '@/lib/auth';
+import { demoSession, limitPublicWrite } from '@/lib/demo-session';
 import { createSandboxTenant, TmsClient } from '@/lib/tms-client';
 import { startConversationFromNdr } from '@/lib/orchestrator';
 import { sanitizeCase } from '@/lib/safety';
@@ -12,52 +12,41 @@ export const dynamic = 'force-dynamic';
  * and applies a lightweight per-IP rate limit.
  */
 export async function POST(req: NextRequest) {
-  const ip = (req.headers.get('x-forwarded-for') || 'local').split(',')[0].trim();
-  if (!allowSandboxCreate(ip, 10)) {
-    return NextResponse.json(
-      { error: 'Rate limit exceeded for test case creation (max 10/min). Please wait a moment.' },
-      { status: 429 },
-    );
-  }
+  const denied = await limitPublicWrite(req, 'sandbox-create', 10, 40);
+  if (denied) return denied;
 
-  let body: { reason_code?: string; language?: string; customer_name?: string; tms_api_key?: string } = {};
+  let body: { reason_code?: string; language?: string; customer_name?: string } = {};
   try {
-    body = (await req.json()) as typeof body;
+    body = ((await req.json()) ?? {}) as typeof body;
   } catch {
     // allow defaults
   }
 
   // Always isolate public test-case creation away from the server's configured TMS_API_KEY.
-  let apiKey = body.tms_api_key?.trim() || '';
-  let autoCreatedTenant = false;
-
-  if (!apiKey) {
-    const tenant = await createSandboxTenant('dellos-sandbox-demo');
-    apiKey = tenant.api_key;
-    autoCreatedTenant = true;
-  }
-
+  const session = demoSession(req);
   try {
-    const client = new TmsClient({ apiKey });
+    const { api_key: apiKey } = await createSandboxTenant('dellos-sandbox-demo');
+    const client = new TmsClient({ apiKey, deadlineAt: Date.now() + 30_000 });
     const ndr = await client.createSandboxNdr({
       reason_code: body.reason_code || 'CUSTOMER_NOT_REACHABLE',
       language: body.language || 'en',
-      customer_name: body.customer_name || 'Demo Customer',
+      customer_name: typeof body.customer_name === 'string' ? body.customer_name.trim().slice(0, 60) || 'Demo Customer' : 'Demo Customer',
     });
     const res = await startConversationFromNdr(ndr, {
       source: 'demo',
+      demoSessionId: session.id,
       tmsApiKey: apiKey,
       skipIfExists: false,
     });
-    return NextResponse.json(
+    return session.respond(
       {
         case: sanitizeCase(res.caseRecord),
-        auto_created_tenant: autoCreatedTenant,
+        auto_created_tenant: true,
         isolated_sandbox_tenant: true,
       },
-      { status: 201 },
+      201,
     );
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 502 });
+    return NextResponse.json({ error: 'The mock TMS could not create a test case. Please retry.' }, { status: 502 });
   }
 }

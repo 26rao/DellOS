@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getStore } from '@/lib/store';
+import { isCronAuthorized } from '@/lib/auth';
+import { demoSession, getDemoSession } from '@/lib/demo-session';
 import { startConversationFromNdr } from '@/lib/orchestrator';
 import { sanitizeCase } from '@/lib/safety';
 import type { TmsNdrEvent } from '@/lib/types';
@@ -9,7 +11,8 @@ export const dynamic = 'force-dynamic';
 export async function GET(req: NextRequest) {
   const store = getStore();
   const sp = req.nextUrl.searchParams;
-  let cases = await store.listCases();
+  const session = getDemoSession(req);
+  let cases = session ? await store.listCases(session) : [];
 
   const status = sp.get('status') || '';
   const reason = sp.get('reason') || '';
@@ -38,7 +41,7 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  return NextResponse.json({
+  return demoSession(req).respond({
     cases: cases.map(sanitizeCase),
     total: cases.length,
     storage_backend: store.backend,
@@ -46,7 +49,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  let body: { ndr?: TmsNdrEvent; tms_api_key?: string };
+  if (!isCronAuthorized(req)) return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
+  let body: { ndr?: TmsNdrEvent };
   try {
     body = (await req.json()) as { ndr?: TmsNdrEvent; tms_api_key?: string };
   } catch {
@@ -56,9 +60,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'ndr object with awb and ndr_id is required.' }, { status: 400 });
   }
   const res = await startConversationFromNdr(body.ndr, {
-    source: 'demo',
-    tmsApiKey: body.tms_api_key,
-    skipIfExists: false,
+    source: 'webhook',
   });
   return NextResponse.json({ case: sanitizeCase(res.caseRecord) }, { status: 201 });
 }

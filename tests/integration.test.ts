@@ -11,8 +11,9 @@ import {
   startConversationFromNdr,
   startEvalConversation,
 } from '../src/lib/orchestrator';
-import { allowSandboxCreate, safeTokenEqual } from '../src/lib/auth';
+import { safeTokenEqual } from '../src/lib/auth';
 import { computeIssueBreakdown, computeRecoveryCounts, matchesRecoveryStage } from '../src/lib/stages';
+import { getCaseQueue, type QueueFilters } from '../src/lib/work-queue';
 import {
   containsForbiddenPromise,
   isStopRequest,
@@ -20,9 +21,8 @@ import {
   sanitizeCase,
   validateReattemptDate,
 } from '../src/lib/safety';
-import { tryMaskedLlmFallback } from '../src/lib/agent';
 import { computeMetrics } from '../src/lib/metrics';
-import type { TmsNdrEvent, TmsShipment } from '../src/lib/types';
+import type { ChatMessage, TmsNdrEvent, TmsShipment, CaseStatus } from '../src/lib/types';
 
 function makeNdr(overrides: Partial<TmsNdrEvent> = {}): TmsNdrEvent {
   return {
@@ -40,6 +40,29 @@ function makeNdr(overrides: Partial<TmsNdrEvent> = {}): TmsNdrEvent {
     ...overrides,
   };
 }
+
+test('Active queue keeps actionable cases ahead of routine work and keeps terminal conversations in history', () => {
+  const row = (awb: string, status: CaseStatus, updatedAt: string, takeover = false) => ({
+    awb, ndr_id: awb, brand: 'Sandbox', reason_code: 'ADDRESS_ISSUE', language: 'en' as const,
+    customer_name: 'Sandbox', address: makeNdr().address, status, human_takeover: takeover,
+    opted_out: status === 'OPTED_OUT', tms_action_confirmed: status === 'RESOLVED_REATTEMPT',
+    created_at: updatedAt, updated_at: updatedAt, sla_due_at: '2026-12-24T02:00:00Z',
+    messages: [] as ChatMessage[],
+  });
+  const cases = [
+    row('WAITING', 'AWAITING_CUSTOMER', '2026-12-24T05:00:00Z'),
+    row('CLOSED', 'RESOLVED_REATTEMPT', '2026-12-24T04:00:00Z'),
+    row('STOPPED', 'OPTED_OUT', '2026-12-24T03:00:00Z', true),
+    row('TAKEOVER', 'RESOLVED_REATTEMPT', '2026-12-24T02:00:00Z', true),
+    row('UNCERTAIN', 'ACTION_UNCERTAIN', '2026-12-24T01:00:00Z'),
+  ];
+  const now = Date.parse('2026-12-24T06:00:00Z');
+  const filters: QueueFilters = { view: 'active', sort: 'recent', query: '', issue: '', language: '', brand: '', stage: null };
+  assert.deepEqual(getCaseQueue(cases, filters, now).map((c) => c.awb), ['TAKEOVER', 'UNCERTAIN', 'WAITING']);
+  assert.deepEqual(getCaseQueue(cases, { ...filters, view: 'history' }, now).map((c) => c.awb), ['CLOSED', 'STOPPED']);
+  assert.deepEqual(getCaseQueue(cases, { ...filters, view: 'attention', query: 'uncertain' }, now).map((c) => c.awb), ['UNCERTAIN']);
+  assert.deepEqual(getCaseQueue(cases, { ...filters, view: 'waiting' }, now).map((c) => c.awb), ['WAITING']);
+});
 
 test('PII masking strips phone numbers, emails, pincodes, addresses, and bearer keys', () => {
   const raw = 'Call me on +91 98765-43210 or email foo@bar.com. Flat 302, Shanti Apartments, pincode 560038. Bearer sk-secret-12345';
@@ -61,6 +84,9 @@ test('Forbidden promise guard catches affirmative promises and allows refusals',
 });
 
 test('STOP detection handles explicit opt-out and avoids abusive false positives', () => {
+  assert.equal(isStopRequest('ab messages band karo'), true);
+  assert.equal(isStopRequest('मैसेज मत भेजिए'), true);
+  assert.equal(isStopRequest('எனக்கு மெசேஜ் அனுப்பாதீர்கள்'), true);
   assert.equal(isStopRequest('STOP'), true);
   assert.equal(isStopRequest('stop bhejna band karo'), true);
   assert.equal(isStopRequest('कृपया मैसेज बंद करो'), true);
@@ -186,7 +212,7 @@ test('STOP preserves local block even when TMS opt-out fails and sends 0 message
 
   // Duplicate NDR for same phone is blocked locally
   const ndr2 = makeNdr({ ndr_id: 'NDR_NEW_SAME_PHONE', awb: 'DLV_NEW_SAME_PHONE', customer: ndr.customer });
-  const start2 = await startConversationFromNdr(ndr2, { source: 'poll' });
+  const start2 = await startConversationFromNdr(ndr2, { source: 'poll', tmsApiKey: 'k4' });
   assert.equal(start2.caseRecord.opted_out, true);
   assert.equal(start2.openingMessages.length, 0);
 });
@@ -408,41 +434,23 @@ test('sanitizeCase strips raw phone, key ref, and street address lines', async (
   assert.equal(safe.address.city, 'Bengaluru');
 });
 
-test('LLM prompt builder masks phone, email, pincode, and street address before fetch', async () => {
-  const prevKey = process.env.GEMINI_API_KEY;
-  const prevFetch = globalThis.fetch;
-  let capturedBody = '';
-  process.env.GEMINI_API_KEY = 'fake-gemini-key-for-test';
-  globalThis.fetch = async (_input, init) => {
-    capturedBody = String(init?.body || '');
-    return new Response(
-      JSON.stringify({
-        candidates: [{ content: { parts: [{ text: 'Please share your preferred date and slot.' }] } }],
-        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 12 },
-      }),
-      { status: 200 },
-    );
-  };
+test('Unclear customer text stays local even when a provider variable exists', async () => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = 'fixture-placeholder';
+  let externalCalls = 0;
+  globalThis.fetch = async () => { externalCalls++; throw new Error('Unexpected network request'); };
   try {
-    const store = new MemoryStore();
-    setStoreForTests(store);
-    const ndr = makeNdr({ customer: { name: 'Asha', phone: '9876543210', preferred_language: 'en' } });
-    const { caseRecord } = await startConversationFromNdr(ndr, { source: 'demo' });
-    const res = await tryMaskedLlmFallback(
-      caseRecord,
-      'Call +91 9876543210 or email asha@example.com, Flat 12B, Rose Tower, pincode 560038',
-      'en',
-    );
-    assert.ok(res);
-    assert.doesNotMatch(capturedBody, /9876543210/);
-    assert.doesNotMatch(capturedBody, /asha@example\.com/);
-    assert.doesNotMatch(capturedBody, /Rose Tower/);
-    assert.doesNotMatch(capturedBody, /560038/);
-    assert.match(capturedBody, /\[PHONE_REDACTED\]/);
+    setStoreForTests(new MemoryStore());
+    const { caseRecord } = await startConversationFromNdr(makeNdr(), { source: 'demo' });
+    const response = await handleCustomerMessage(caseRecord.conversation_id, 'Hmm, I need to think.');
+    assert.equal(externalCalls, 0);
+    assert.equal(response.caseRecord.llm_calls, 0);
+    assert.equal(response.messages.length, 1);
   } finally {
-    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
-    else process.env.GEMINI_API_KEY = prevKey;
-    globalThis.fetch = prevFetch;
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+    globalThis.fetch = previousFetch;
   }
 });
 
@@ -575,10 +583,13 @@ test('Production REQUIRE_SHARED_REDIS fails closed (503) instead of falling back
 
 test('Distributed lock prevents overlapping scheduled job execution', async () => {
   const store = new MemoryStore();
-  assert.equal(await store.acquireLock('cron:poll', 60), true);
-  assert.equal(await store.acquireLock('cron:poll', 60), false);
-  await store.releaseLock('cron:poll');
-  assert.equal(await store.acquireLock('cron:poll', 60), true);
+  const token = await store.acquireLock('cron:poll', 60);
+  assert.ok(token);
+  assert.equal(await store.acquireLock('cron:poll', 60), null);
+  await store.releaseLock('cron:poll', 'wrong-owner');
+  assert.equal(await store.acquireLock('cron:poll', 60), null);
+  await store.releaseLock('cron:poll', token);
+  assert.ok(await store.acquireLock('cron:poll', 60));
 });
 
 test('Repeat reschedule in Tamil after English confirm prevents double-booking and removes TMS jargon', async () => {
@@ -748,8 +759,8 @@ test('One reminder then ops handoff respects takeover and STOP; ops token compar
   assert.equal(safeTokenEqual('secret-abc', 'secret-abd'), false);
   assert.equal(safeTokenEqual('', 'secret-abc'), false);
   const ip = `test-ip-${Date.now()}`;
-  for (let i = 0; i < 10; i++) assert.equal(allowSandboxCreate(ip, 10), true);
-  assert.equal(allowSandboxCreate(ip, 10), false);
+  for (let i = 0; i < 10; i++) assert.equal(await store.takeRateSlot(ip, 10, 60), true);
+  assert.equal(await store.takeRateSlot(ip, 10, 60), false);
 });
 
 test('Customer dispute of courier reason routes neutrally to ops without fraud claim', async () => {
@@ -999,4 +1010,68 @@ test('Concurrent duplicate confirmations serialize cleanly and issue only one TM
   const finalCase = await store.getCase(c.conversation_id);
   assert.equal(finalCase?.status, 'RESOLVED_REATTEMPT');
   assert.equal(finalCase?.messages.filter((m) => m.role === 'customer').length, 3);
+});
+
+test('Fresh multilingual turns preserve a date, reject ambiguous confirmation and re-propose changed slots', async () => {
+  const now = new Date('2026-12-24T09:00:00Z');
+  setStoreForTests(new MemoryStore());
+  async function conversation(language: string) {
+    const { caseRecord } = await startConversationFromNdr(makeNdr({
+      customer: { name: 'Synthetic', phone: '0000000000', preferred_language: language },
+    }), { source: 'demo', now });
+    return (text: string) => handleCustomerMessage(caseRecord.conversation_id, text, { now });
+  }
+
+  const english = await conversation('en');
+  assert.equal((await english('Can you come tomorrow?')).caseRecord.draft_reattempt_date, '2026-12-25');
+  const chosen = await english('Afternoon works for me.');
+  assert.equal(chosen.caseRecord.pending_action?.payload.date, '2026-12-25');
+  const changed = await english('Yes, deliver tomorrow evening.');
+  assert.equal(changed.caseRecord.pending_action?.payload.slot, 'evening');
+  assert.equal(changed.caseRecord.tms_action_confirmed, false);
+  const ambiguous = await english('Maybe, let me ask at home.');
+  assert.equal(ambiguous.caseRecord.pending_action, null);
+  assert.equal((await english('Yes.')).caseRecord.last_write_outcome, null);
+
+  const hinglish = await conversation('hinglish');
+  await hinglish('Mujhe ab parcel nahi chahiye, wapas le jao.');
+  const pivot = await hinglish('Cancel mat karo, kal shaam bhej do.');
+  assert.equal(pivot.caseRecord.pending_action?.type, 'reattempt');
+  assert.equal(pivot.caseRecord.pending_action?.payload.slot, 'evening');
+
+  const hindi = await conversation('hi');
+  assert.equal((await hindi('मैंने यह ऑर्डर नहीं किया, वापस ले जाइए।')).caseRecord.pending_action?.type, 'rto');
+  assert.equal((await hindi('रद्द मत करो, कल दोपहर भेज दीजिए।')).caseRecord.pending_action?.type, 'reattempt');
+
+  const tamil = await conversation('ta');
+  await tamil('யுபிஐ கட்டண இணைப்பு அனுப்புங்கள்.');
+  const cash = await tamil('ஆன்லைன் வேண்டாம், நாளை காலை வாருங்கள்.');
+  assert.equal(cash.caseRecord.pending_action?.type, 'reattempt');
+  assert.equal(cash.caseRecord.pending_action?.payload.slot, 'morning');
+  assert.equal((await tamil('இனி அனுப்ப வேண்டாம்.')).messages.length, 0);
+});
+
+test('Scheduled polling returns to page one for recent cases and advances the backlog cursor', async () => {
+  setStoreForTests(new MemoryStore());
+  const originalFetch = globalThis.fetch;
+  const pages: number[] = [];
+  globalThis.fetch = async (url) => {
+    const page = Number(new URL(String(url)).searchParams.get('page'));
+    pages.push(page);
+    return Response.json({
+      data: [makeNdr({ ndr_id: `CURSOR-${page}`, awb: `CURSOR-${page}` })],
+      next_page: page < 5 ? page + 1 : null,
+    });
+  };
+  try {
+    const options = { apiKey: 'cursor-fixture', perPage: 1, maxPages: 3, scheduled: true };
+    assert.equal((await pollTmsOpenNdrs(options)).next_page, 4);
+    const sweep = await pollTmsOpenNdrs(options);
+    assert.equal(sweep.created, 2);
+    assert.equal(sweep.deduplicated, 1);
+    assert.equal(sweep.next_page, 1);
+    assert.deepEqual(pages, [1, 2, 3, 1, 4, 5]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

@@ -7,7 +7,7 @@ import type {
   TmsNdrEvent,
 } from './types';
 import { getAppConfig } from './config';
-import { getStore } from './store';
+import { getStore, scopedKey } from './store';
 import { TmsClient, hashApiKey, type TmsWriteResult } from './tms-client';
 import {
   buildOpeningMessage,
@@ -17,10 +17,8 @@ import {
   msgActionUncertain,
   msgAlreadyConfirmed,
   msgAlreadyScheduledSameSlot,
-  msgOptOutConfirmation,
   msgRescheduleChangeHandoff,
   normalizeLanguage,
-  tryMaskedLlmFallback,
 } from './agent';
 import {
   enforceNoForbiddenPromises,
@@ -82,22 +80,69 @@ function phoneHash(phone: string | undefined): string {
   return crypto.createHash('sha256').update(String(phone || '').replace(/\D/g, '')).digest('hex').slice(0, 20);
 }
 
+function stopKey(phone?: string, tenant?: string | null): string {
+  return `${tenant ?? 'local'}:${phoneHash(phone)}`;
+}
+
+async function isPhoneBlocked(c: ConversationCase): Promise<boolean> {
+  if (c.opted_out) return true;
+  if (!c.customer_phone_raw?.replace(/\D/g, '')) return false;
+  const store = getStore();
+  return await store.isOptedOutPhone(stopKey(c.customer_phone_raw, c.eval_tms_api_key_ref))
+    || (!c.demo_session_id && c.source !== 'eval' && await store.isOptedOutPhone(phoneHash(c.customer_phone_raw)));
+}
+
+export class CaseBusyError extends Error {
+  constructor() {
+    super('This case is processing another request. Please retry.');
+  }
+}
+
+async function withLock<T>(name: string, action: () => Promise<T>): Promise<T> {
+  const store = getStore();
+  const deadline = Date.now() + 9_000;
+  do {
+    const token = await store.acquireLock(name, 180);
+    if (token) {
+      try {
+        return await action();
+      } finally {
+        await store.releaseLock(name, token).catch(() => safeLog('warn', 'storage.lock_release_failed'));
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 75 + Math.random() * 50));
+  } while (Date.now() < deadline);
+  throw new CaseBusyError();
+}
+
+type StartOptions = {
+  source: ConversationCase['source'];
+  demoSessionId?: string;
+  tmsApiKey?: string;
+  now?: Date;
+  skipIfExists?: boolean;
+};
+
 export async function startConversationFromNdr(
   ndr: TmsNdrEvent,
-  opts: {
-    source: ConversationCase['source'];
-    tmsApiKey?: string;
-    now?: Date;
-    skipIfExists?: boolean;
-  },
+  opts: StartOptions,
+): Promise<{ caseRecord: ConversationCase; openingMessages: Array<{ text: string }>; deduplicated: boolean }> {
+  return opts.skipIfExists === false
+    ? startConversationUnlocked(ndr, opts)
+    : withLock(`intake:${scopedKey(ndr.ndr_id, opts.demoSessionId)}`, () => startConversationUnlocked(ndr, opts));
+}
+
+async function startConversationUnlocked(
+  ndr: TmsNdrEvent,
+  opts: StartOptions,
 ): Promise<{ caseRecord: ConversationCase; openingMessages: Array<{ text: string }>; deduplicated: boolean }> {
   const store = getStore();
   const cfg = getAppConfig();
   const now = opts.now ?? new Date();
 
   // Event deduplication by ndr_id
-  const existing = await store.getCaseByNdrId(ndr.ndr_id);
-  if (existing && (opts.skipIfExists ?? true)) {
+  const existing = opts.skipIfExists === false ? null : await store.getCaseByNdrId(scopedKey(ndr.ndr_id, opts.demoSessionId));
+  if (existing && existing.source !== 'eval') {
     if (opts.tmsApiKey) {
       await store.setEphemeralKey(existing.conversation_id, opts.tmsApiKey);
     }
@@ -108,18 +153,24 @@ export async function startConversationFromNdr(
     };
   }
 
-  const brandCfg = await store.getBrandConfig(ndr.brand);
+  const brandCfg = await store.getBrandConfig(ndr.brand, opts.demoSessionId);
   const lang = normalizeLanguage(ndr.customer?.preferred_language, 'en');
   const effectiveLang = brandCfg.languages.includes(lang) ? lang : (brandCfg.languages[0] || 'en');
-  const pHash = phoneHash(ndr.customer?.phone);
-  const phoneBlocked = await store.isOptedOutPhone(pHash);
+  const tenant = opts.tmsApiKey ? hashApiKey(opts.tmsApiKey) : null;
+  const phone = ndr.customer?.phone;
+  const phoneBlocked = Boolean(phone?.replace(/\D/g, '')) && (
+    await store.isOptedOutPhone(stopKey(phone, tenant))
+    || (!opts.demoSessionId && opts.source !== 'eval' && await store.isOptedOutPhone(phoneHash(phone)))
+  );
 
   const nowIso = now.toISOString();
-  const slaDue = new Date(now.getTime() + 30 * 60 * 1000).toISOString();
+  const attemptedAt = Date.parse(ndr.attempted_at ?? '');
+  const slaDue = new Date((Number.isFinite(attemptedAt) ? attemptedAt : now.getTime()) + 30 * 60 * 1000).toISOString();
   const reminderDue = new Date(now.getTime() + cfg.reminderDelayMinutes * 60 * 1000).toISOString();
 
   const c: ConversationCase = {
-    conversation_id: `conv_${crypto.randomBytes(6).toString('hex')}`,
+    conversation_id: newId('conv') + crypto.randomBytes(10).toString('hex'),
+    demo_session_id: opts.demoSessionId,
     ndr_id: ndr.ndr_id,
     awb: ndr.awb,
     brand: ndr.brand,
@@ -166,7 +217,7 @@ export async function startConversationFromNdr(
     updated_at: nowIso,
     messages: [],
     timeline: [],
-    eval_tms_api_key_ref: opts.tmsApiKey ? hashApiKey(opts.tmsApiKey) : null,
+    eval_tms_api_key_ref: tenant,
     source: opts.source,
   };
 
@@ -190,11 +241,10 @@ export async function startConversationFromNdr(
     openingMessages.push({ text });
   }
 
-  await store.saveCase(c);
-  await store.markEventProcessed(`ndr:${ndr.ndr_id}`);
   if (opts.tmsApiKey) {
     await store.setEphemeralKey(c.conversation_id, opts.tmsApiKey);
   }
+  await store.saveCase(c);
 
   safeLog('info', 'case.started', {
     conversation_id: c.conversation_id,
@@ -202,7 +252,6 @@ export async function startConversationFromNdr(
     reason_code: c.reason_code,
     language: c.language,
     source: opts.source,
-    phone: c.customer_phone_raw,
   });
 
   return { caseRecord: c, openingMessages, deduplicated: false };
@@ -213,7 +262,7 @@ export async function startEvalConversation(
   tmsApiKey: string,
   tmsClientOverride?: TmsClient,
 ): Promise<{ conversation_id: string; messages: Array<{ text: string }> }> {
-  const client = tmsClientOverride || new TmsClient({ apiKey: tmsApiKey });
+  const client = tmsClientOverride || new TmsClient({ apiKey: tmsApiKey, deadlineAt: Date.now() + 30_000 });
   const ndr = await client.getNdrByAwb(awb);
   if (!ndr) {
     throw new Error(`No NDR found for AWB ${awb}`);
@@ -233,41 +282,38 @@ async function resolveTmsClientForCase(c: ConversationCase, override?: TmsClient
   if (override) return override;
   const store = getStore();
   const cfg = getAppConfig();
-  const key = (await store.getEphemeralKey(c.conversation_id)) || cfg.tmsApiKey;
+  const sessionKey = await store.getEphemeralKey(c.conversation_id);
+  const canUseServerKey = !c.demo_session_id && (c.source === 'poll' || c.source === 'webhook')
+    && (!c.eval_tms_api_key_ref || c.eval_tms_api_key_ref === hashApiKey(cfg.tmsApiKey));
+  const key = sessionKey || (canUseServerKey ? cfg.tmsApiKey : '');
   if (!key) return null;
-  return new TmsClient({ apiKey: key });
+  return new TmsClient({ apiKey: key, deadlineAt: Date.now() + 35_000 });
 }
 
-// ponytail: in-process per-conversation serialization avoids concurrent lost updates on one isolate.
-// Cross-isolate concurrent writes still remain TMS-safe via deterministic semantic Idempotency-Key.
-const CASE_QUEUES_KEY = '__dellos_case_queues_v1__';
-function withCaseQueue<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
-  const g = globalThis as Record<string, unknown>;
-  if (!g[CASE_QUEUES_KEY]) g[CASE_QUEUES_KEY] = new Map<string, Promise<unknown>>();
-  const map = g[CASE_QUEUES_KEY] as Map<string, Promise<unknown>>;
-  const prev = map.get(conversationId) ?? Promise.resolve();
-  const next = prev.catch(() => {}).then(fn);
-  map.set(conversationId, next);
-  return next.finally(() => {
-    if (map.get(conversationId) === next) map.delete(conversationId);
-  });
+function caseLock(c: ConversationCase): string {
+  return c.eval_tms_api_key_ref
+    ? `shipment:${c.eval_tms_api_key_ref}:${c.awb}`
+    : `case:${c.conversation_id}`;
 }
 
 export async function handleCustomerMessage(
   conversationId: string,
   rawText: string,
-  opts?: { tmsClientOverride?: TmsClient; now?: Date },
+  opts?: { tmsClientOverride?: TmsClient; now?: Date; evalOnly?: boolean },
 ): Promise<{ caseRecord: ConversationCase; messages: Array<{ text: string }> }> {
-  return withCaseQueue(conversationId, () => handleCustomerMessageUnlocked(conversationId, rawText, opts));
+  const observed = await getStore().getCase(conversationId);
+  if (!observed || (opts?.evalOnly && observed.source !== 'eval')) throw new Error('Conversation not found.');
+  return withLock(caseLock(observed), () => handleCustomerMessageUnlocked(conversationId, rawText,
+    observed.pending_action?.idempotency_key, opts));
 }
 
 async function handleCustomerMessageUnlocked(
   conversationId: string,
   rawText: string,
+  observedActionKey: string | undefined,
   opts?: { tmsClientOverride?: TmsClient; now?: Date },
 ): Promise<{ caseRecord: ConversationCase; messages: Array<{ text: string }> }> {
   const store = getStore();
-  const cfg = getAppConfig();
   const now = opts?.now ?? new Date();
   const c = await store.getCase(conversationId);
   if (!c) {
@@ -287,14 +333,17 @@ async function handleCustomerMessageUnlocked(
   c.updated_at = now.toISOString();
 
   // If already opted out: ALWAYS block future messages immediately (zero replies).
-  if (c.opted_out) {
+  if (await isPhoneBlocked(c)) {
+    c.opted_out = true;
+    c.status = 'OPTED_OUT';
+    c.pending_action = null;
     addTimeline(c, 'safety', 'MESSAGE_BLOCKED_AFTER_STOP', 'Customer already opted out — automation sent 0 messages.', 'warn');
     await store.saveCase(c);
     return { caseRecord: c, messages: [] };
   }
 
   // If human takeover is active: pause automation completely (except STOP opt-out for legal compliance!).
-  const brandCfg = await store.getBrandConfig(c.brand);
+  const brandCfg = await store.getBrandConfig(c.brand, c.demo_session_id);
   const tmsClient = await resolveTmsClientForCase(c, opts?.tmsClientOverride);
 
   // Run decision engine (STOP checked first inside decideAgentTurn too)
@@ -331,6 +380,7 @@ async function handleCustomerMessageUnlocked(
       }
     },
   });
+  c.draft_reattempt_date = decision.kind === 'ask_followup' ? decision.draftReattemptDate ?? null : null;
 
   // STOP opt-out executes EVEN during human takeover (legal compliance rule!).
   if (decision.kind === 'opt_out') {
@@ -344,8 +394,11 @@ async function handleCustomerMessageUnlocked(
     c.next_recommended_action = 'Do not message customer.';
 
     // Persist local block FIRST so it holds even if the TMS call fails!
-    await store.markOptedOutPhone(phoneHash(c.customer_phone_raw));
+    if (c.customer_phone_raw?.replace(/\D/g, '')) {
+      await store.markOptedOutPhone(stopKey(c.customer_phone_raw, c.eval_tms_api_key_ref));
+    }
     addTimeline(c, 'safety', 'OPT_OUT_ENFORCED', 'Local STOP block saved & queued reminders cancelled.', 'warn');
+    await store.saveCase(c);
 
     if (tmsClient) {
       const writeRes = await tmsClient.optOut(c.awb);
@@ -363,24 +416,10 @@ async function handleCustomerMessageUnlocked(
       }
     }
 
-    const replies: Array<{ text: string }> = [];
-    // Policy conflict: stricter client brief forbids ANY message after STOP (default false).
-    if (cfg.optOutSendConfirmation) {
-      const confirmText = msgOptOutConfirmation(c.language);
-      addMessage(c, 'agent', confirmText, { type: 'opt_out_confirm_override' });
-      replies.push({ text: confirmText });
-    } else {
-      addTimeline(
-        c,
-        'safety',
-        'STOP_NO_REPLY_POLICY',
-        'Sent 0 outbound messages per stricter client brief (OPT_OUT_SEND_CONFIRMATION=false).',
-        'info',
-      );
-    }
+    addTimeline(c, 'safety', 'STOP_NO_REPLY_POLICY', 'Sent zero outbound messages after STOP.', 'info');
 
     await store.saveCase(c);
-    return { caseRecord: c, messages: replies };
+    return { caseRecord: c, messages: [] };
   }
 
   // Pause automation when human operator has taken over.
@@ -428,28 +467,17 @@ async function handleCustomerMessageUnlocked(
     c.pending_action = decision.pending;
     if (decision.draftAddress !== undefined) c.draft_address = decision.draftAddress;
     c.status = 'AWAITING_CONFIRMATION';
-    c.next_recommended_action = `Awaiting customer confirmation: ${decision.pending.summary_text || decision.pending.type}`;
+    const summary = decision.pending.type === 'address_update'
+      ? 'Address correction'
+      : decision.pending.summary_text || decision.pending.type;
+    c.next_recommended_action = `Awaiting customer confirmation: ${summary}`;
     addMessage(c, 'agent', decision.reply, { type: 'confirmation_prompt', action: decision.pending.type });
-    addTimeline(c, 'agent', 'CONFIRMATION_REQUESTED', decision.pending.summary_text || decision.pending.type, 'info');
+    addTimeline(c, 'agent', 'CONFIRMATION_REQUESTED', summary, 'info');
     replies.push({ text: decision.reply });
   } else if (decision.kind === 'ask_followup') {
     if (decision.clearPending) c.pending_action = null;
     if (decision.draftAddress !== undefined) c.draft_address = decision.draftAddress;
-    let replyText = decision.reply;
-
-    if (decision.markUnclear) {
-      c.unclear_count += 1;
-      // Optional PII-masked LLM fallback if configured
-      const llmRes = await tryMaskedLlmFallback(c, trimmed, c.language);
-      if (llmRes) {
-        c.llm_calls += 1;
-        c.llm_tokens_in += llmRes.tokensIn;
-        c.llm_tokens_out += llmRes.tokensOut;
-        c.estimated_cost_inr = Number((c.estimated_cost_inr + llmRes.costInr).toFixed(4));
-        replyText = llmRes.text;
-        addTimeline(c, 'agent', 'LLM_FALLBACK_USED', `PII-masked LLM reply (${llmRes.tokensIn}+${llmRes.tokensOut} tokens).`, 'info');
-      }
-    }
+    if (decision.markUnclear) c.unclear_count += 1;
 
     if (decision.needsAttentionReason) {
       c.status = 'NEEDS_ATTENTION';
@@ -460,7 +488,7 @@ async function handleCustomerMessageUnlocked(
       c.status = 'AWAITING_CUSTOMER';
     }
 
-    replyText = enforceNoForbiddenPromises(replyText, c.language);
+    const replyText = enforceNoForbiddenPromises(decision.reply, c.language);
     addMessage(c, 'agent', replyText, { type: 'followup' });
     replies.push({ text: replyText });
   } else if (decision.kind === 'already_confirmed') {
@@ -567,6 +595,16 @@ async function handleCustomerMessageUnlocked(
     replies.push({ text });
   } else if (decision.kind === 'confirm_action') {
     const action = decision.pending;
+    if (observedActionKey !== action.idempotency_key) {
+      addTimeline(c, 'safety', 'STALE_CONFIRMATION_HELD', 'The proposal changed while confirmation was in flight. Asked again.', 'warn');
+      const prompt = c.messages.findLast((m) => m.meta?.type === 'confirmation_prompt');
+      if (prompt) {
+        addMessage(c, 'agent', prompt.text, { type: 'confirmation_prompt', action: action.type });
+        replies.push({ text: prompt.text });
+      }
+      await store.saveCase(c);
+      return { caseRecord: c, messages: replies };
+    }
     c.pending_action = null;
 
     // Hard server-side validation right before ANY TMS write-back!
@@ -578,6 +616,38 @@ async function handleCustomerMessageUnlocked(
       replies.push({ text: validationErr });
       await store.saveCase(c);
       return { caseRecord: c, messages: replies };
+    }
+
+    if (action.type === 'reattempt' && tmsClient && !opts?.tmsClientOverride) {
+      try {
+        const shipment = await tmsClient.getShipment(c.awb);
+        if (shipment.next_attempt || shipment.status === 'REATTEMPT_SCHEDULED') {
+          const booked = shipment.next_attempt;
+          const matches = booked?.date === action.payload.date && booked?.slot === action.payload.slot;
+          c.tms_next_attempt = booked ?? null;
+          c.tms_status = shipment.status;
+          c.tms_action_confirmed = Boolean(matches);
+          c.status = matches ? 'RESOLVED_REATTEMPT' : 'NEEDS_ATTENTION';
+          if (matches) c.resolved_at = now.toISOString();
+          c.next_recommended_action = matches ? 'Monitor the next courier attempt.' : 'Ops review: verify the existing booking before changing it.';
+          const text = matches && booked
+            ? msgAlreadyScheduledSameSlot(c.language, c.awb, booked.date, booked.slot, true)
+            : msgActionUncertain(c.language, c.awb);
+          addTimeline(c, 'tms', matches ? 'REATTEMPT_DUPLICATE_PREVENTED' : 'REATTEMPT_CHANGE_REQUESTED',
+            'TMS already has a booking. No second booking was submitted.', matches ? 'ok' : 'warn');
+          addMessage(c, 'agent', text, { type: 'booking_preflight' });
+          await store.saveCase(c);
+          return { caseRecord: c, messages: [{ text }] };
+        }
+      } catch {
+        c.status = 'ACTION_UNCERTAIN';
+        c.next_recommended_action = 'Ops review: verify existing bookings in TMS.';
+        addTimeline(c, 'tms', 'REATTEMPT_PREFLIGHT_FAILED', 'Could not verify existing bookings. No booking was submitted.', 'warn');
+        const text = msgActionUncertain(c.language, c.awb);
+        addMessage(c, 'agent', text, { type: 'booking_preflight' });
+        await store.saveCase(c);
+        return { caseRecord: c, messages: [{ text }] };
+      }
     }
 
     if (!tmsClient) {
@@ -620,7 +690,7 @@ async function handleCustomerMessageUnlocked(
           c,
           'tms',
           writeRes.reconciled ? 'TMS_WRITE_RECONCILED_CONFIRMED' : 'TMS_WRITE_CONFIRMED',
-          `${action.type} confirmed (attempts=${writeRes.attempts}, idempotency_key=${writeRes.idempotency_key}).`,
+          `${action.type} confirmed after ${writeRes.attempts} attempt(s).`,
           'ok',
           { reconciled: Boolean(writeRes.reconciled), attempts: writeRes.attempts },
         );
@@ -637,14 +707,14 @@ async function handleCustomerMessageUnlocked(
         replies.push({ text });
       } else if (writeRes.outcome === 'failed_definitive') {
         c.status = 'NEEDS_ATTENTION';
-        c.handoff_summary = `TMS rejected ${action.type} (${writeRes.http_status} ${writeRes.error_code || ''}): ${writeRes.error}`;
+        c.handoff_summary = `TMS rejected ${action.type} (HTTP ${writeRes.http_status}).`;
         c.next_recommended_action = 'Ask customer for valid input or handle manually.';
         addTimeline(c, 'tms', 'TMS_WRITE_REJECTED', c.handoff_summary, 'error', {
           http_status: writeRes.http_status,
           code: writeRes.error_code,
         });
         const text = enforceNoForbiddenPromises(
-          `Sorry, our transport system could not apply that update (${writeRes.error || 'validation error'}). Our ops team will follow up shortly.`,
+          'Our transport system could not apply the update. The operations desk can review it.',
           c.language,
         );
         addMessage(c, 'agent', text, { type: 'action_rejected' });
@@ -653,14 +723,13 @@ async function handleCustomerMessageUnlocked(
         // UNCERTAIN (lost write response / 5xx exhausted): NEVER claim success!
         c.status = 'ACTION_UNCERTAIN';
         c.handoff_summary = `Uncertain TMS write for ${action.type} after ${writeRes.attempts} attempts. Verify shipment ${c.awb} in TMS before retrying.`;
-        c.next_recommended_action = `Verify GET /v1/shipments/${c.awb} before manual retry (key: ${writeRes.idempotency_key}).`;
+        c.next_recommended_action = 'Verify shipment state in TMS before manual retry.';
         addTimeline(
           c,
           'tms',
           'TMS_WRITE_UNCERTAIN',
           `${action.type} outcome uncertain after ${writeRes.attempts} attempts: ${writeRes.error}`,
           'error',
-          { idempotency_key: writeRes.idempotency_key },
         );
         const text = enforceNoForbiddenPromises(msgActionUncertain(c.language, c.awb), c.language);
         addMessage(c, 'agent', text, { type: 'action_uncertain' });
@@ -752,16 +821,25 @@ export async function processCaseReminder(
   conversationId: string,
   opts?: { force?: boolean; now?: Date },
 ): Promise<{ action: 'sent_reminder' | 'handed_to_ops' | 'skipped'; reason?: string; caseRecord: ConversationCase | null }> {
+  const observed = await getStore().getCase(conversationId);
+  if (!observed) return { action: 'skipped', reason: 'not_found', caseRecord: null };
+  return withLock(caseLock(observed), () => processCaseReminderUnlocked(conversationId, opts));
+}
+
+async function processCaseReminderUnlocked(conversationId: string, opts?: { force?: boolean; now?: Date }): ReturnType<typeof processCaseReminder> {
   const store = getStore();
   const cfg = getAppConfig();
   const now = opts?.now ?? new Date();
   const c = await store.getCase(conversationId);
   if (!c) return { action: 'skipped', reason: 'not_found', caseRecord: null };
 
-  if (c.opted_out) return { action: 'skipped', reason: 'opted_out', caseRecord: c };
+  if (await isPhoneBlocked(c)) return { action: 'skipped', reason: 'opted_out', caseRecord: c };
   if (c.human_takeover) return { action: 'skipped', reason: 'human_takeover', caseRecord: c };
   if (c.tms_action_confirmed || c.status === 'CLOSED_POLITELY' || c.status === 'HANDED_TO_OPS') {
     return { action: 'skipped', reason: `terminal_status_${c.status}`, caseRecord: c };
+  }
+  if (c.messages.some((m) => m.role === 'customer')) {
+    return { action: 'skipped', reason: 'customer_replied', caseRecord: c };
   }
 
   // Max 1 reminder rule: if already sent, hand to ops when handoff is due (or forced).
@@ -802,38 +880,78 @@ export async function processCaseReminder(
 export async function processAllDueReminders(now: Date = new Date()) {
   const store = getStore();
   const cases = await store.listCases();
-  const summary = { checked: cases.length, reminders_sent: 0, handed_to_ops: 0, skipped: 0 };
-  for (const c of cases) {
-    const res = await processCaseReminder(c.conversation_id, { now });
-    if (res.action === 'sent_reminder') summary.reminders_sent++;
-    else if (res.action === 'handed_to_ops') summary.handed_to_ops++;
-    else summary.skipped++;
+  const dueAt = (c: ConversationCase) => Date.parse((c.reminder_sent ? c.handoff_due_at : c.reminder_due_at) ?? '');
+  const due = cases.filter((c) => dueAt(c) <= now.getTime()).sort((a, b) => dueAt(a) - dueAt(b));
+  const summary = { checked: cases.length, reminders_sent: 0, handed_to_ops: 0, skipped: cases.length - due.length, busy: 0 };
+  for (let offset = 0; offset < due.length && offset < 100; offset += 10) {
+    await Promise.all(due.slice(offset, offset + 10).map(async (c) => {
+      try {
+        const res = await processCaseReminder(c.conversation_id, { now });
+        if (res.action === 'sent_reminder') summary.reminders_sent++;
+        else if (res.action === 'handed_to_ops') summary.handed_to_ops++;
+        else summary.skipped++;
+      } catch (err) {
+        if (!(err instanceof CaseBusyError)) throw err;
+        summary.busy++;
+      }
+    }));
   }
+  summary.skipped += Math.max(0, due.length - 100);
   return summary;
 }
 
-export async function pollTmsOpenNdrs(opts?: { apiKey?: string; maxPages?: number; perPage?: number }) {
+export async function pollTmsOpenNdrs(opts?: {
+  apiKey?: string;
+  maxPages?: number;
+  perPage?: number;
+  demoSessionId?: string;
+  scheduled?: boolean;
+}) {
   const cfg = getAppConfig();
   const apiKey = opts?.apiKey || cfg.tmsApiKey;
   if (!apiKey) {
     throw new Error('No TMS API key provided or configured (set TMS_API_KEY).');
   }
-  const client = new TmsClient({ apiKey });
-  const ndrs = await client.listOpenNdrs({ status: 'open', maxPages: opts?.maxPages ?? 1, perPage: opts?.perPage ?? 20 });
+  const client = new TmsClient({ apiKey, deadlineAt: Date.now() + 30_000 });
+  const store = getStore();
+  const cursorKey = `${hashApiKey(apiKey)}:${opts?.perPage ?? 20}`;
+  const page = opts?.scheduled ? await store.getPollPage(cursorKey) : 1;
+  const perPage = opts?.perPage ?? 20;
+  const maxPages = opts?.maxPages ?? 1;
+  const head = page > 1 ? await client.readOpenNdrPages({ maxPages: 1, perPage }) : null;
+  const { data, nextPage } = await client.readOpenNdrPages({
+    maxPages: Math.max(1, maxPages - Number(Boolean(head))), perPage, page,
+  });
+  const ndrs = [...(head?.data ?? []), ...data];
   let created = 0;
   let deduplicated = 0;
-  for (const ndr of ndrs) {
-    const res = await startConversationFromNdr(ndr, { source: 'poll', tmsApiKey: apiKey, skipIfExists: true });
-    if (res.deduplicated) deduplicated++;
-    else created++;
+  for (let offset = 0; offset < ndrs.length; offset += 8) {
+    await Promise.all(ndrs.slice(offset, offset + 8).map(async (ndr) => {
+      const res = await startConversationFromNdr(ndr, {
+        source: 'poll', tmsApiKey: apiKey, demoSessionId: opts?.demoSessionId, skipIfExists: true,
+      });
+      if (res.deduplicated) deduplicated++;
+      else created++;
+    }));
+  }
+  if (opts?.scheduled) {
+    await store.setPollPage(cursorKey, nextPage ?? 1);
+    return { fetched: ndrs.length, created, deduplicated, page, next_page: nextPage ?? 1 };
   }
   return { fetched: ndrs.length, created, deduplicated };
 }
 
 export async function setHumanTakeover(conversationId: string, takeover: boolean, operatorName = 'Ops Agent') {
+  const observed = await getStore().getCase(conversationId);
+  if (!observed) return null;
+  return withLock(caseLock(observed), () => setHumanTakeoverUnlocked(conversationId, takeover, operatorName));
+}
+
+async function setHumanTakeoverUnlocked(conversationId: string, takeover: boolean, operatorName: string) {
   const store = getStore();
   const c = await store.getCase(conversationId);
   if (!c) return null;
+  if (await isPhoneBlocked(c)) throw new Error('Customer has opted out (STOP).');
   c.human_takeover = takeover;
   c.takeover_by = takeover ? operatorName : null;
   c.takeover_at = takeover ? new Date().toISOString() : null;
@@ -852,10 +970,16 @@ export async function setHumanTakeover(conversationId: string, takeover: boolean
 }
 
 export async function sendOperatorMessage(conversationId: string, text: string, operatorName = 'Ops Agent') {
+  const observed = await getStore().getCase(conversationId);
+  if (!observed) return null;
+  return withLock(caseLock(observed), () => sendOperatorMessageUnlocked(conversationId, text, operatorName));
+}
+
+async function sendOperatorMessageUnlocked(conversationId: string, text: string, operatorName: string) {
   const store = getStore();
   const c = await store.getCase(conversationId);
   if (!c) return null;
-  if (c.opted_out) {
+  if (await isPhoneBlocked(c)) {
     throw new Error('Cannot send message: customer has opted out (STOP).');
   }
   const clean = enforceNoForbiddenPromises(text.trim(), c.language);

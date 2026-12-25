@@ -1,70 +1,40 @@
-# DellOS | NDR Rescue — Discovery Note
+# DellOS | NDR Rescue Discovery Note
 
-**Prepared for:** Ritu Malhotra (Head of Last-Mile Operations, Dellivery)  
-**Pilot scope:** 5-day FDE build, 4-week pilot evaluation  
-**Source of truth:** `client_brief.md`, `kickoff_transcript.md`, pilot pack v1.1 (2,000 NDR events, 300 sample conversations), live TMS sandbox docs.
+Prepared for Dellivery Last-Mile Operations. Five-day FDE build for a four-week pilot. Sources are the Dellivery client brief, kick-off transcript, pilot pack v1.1 and mock TMS API documentation.
 
-## 1. The Problem
-About **18%** of Dellivery's COD shipments fail on the first delivery attempt across ~2,000 D2C brands. Each shipment that falls through to Return-to-Origin (RTO) costs the brand **₹150–₹200** in two-way freight and drives brand churn. Currently, the **40-person NDR desk in Gurugram** manually calls customers from spreadsheets, reaching only **~35%** of them — often after the courier has already initiated return.
+## Problem and users
 
-## 2. Users & Needs
-| User | Role | Primary Need |
-|---|---|---|
-| **End customer** | COD buyer (English, Hinglish, Hindi script, Tamil script) | Quick, low-friction way to reschedule, fix address/landmark/pincode, switch to prepaid UPI, or decline — in their own language, without spam. |
-| **NDR desk agent (Gurugram)** | Ops team (Fatima's desk, 40 staff) | Single live queue with filters, full conversation + TMS timeline, clear "needs attention" / SLA flags, and instant human takeover that pauses automation. |
-| **Ops Head (Ritu)** | Decision-maker | Honest visibility into contacted, resolved, rescued %, time-to-resolve, RTO trend, and **cost per rescued shipment (target ≤ ₹10)**. |
-| **TMS / Engineering (Karan)** | Platform owner | Strict compliance with 30 req/min/key rate limit, retry safety, idempotent writes (`Idempotency-Key`), and zero double-booked re-attempts. |
-| **Legal / Brands** | Compliance & revenue protection | Zero phone numbers/addresses sent to third-party AI logs; zero unauthorized refund/discount/free-delivery promises; immediate STOP opt-out. |
+About 18% of COD shipments fail at the first attempt. Dellivery’s 40-person NDR desk in Gurugram calls from spreadsheets and reaches about 35% of customers, often after the courier has started the return. Each return-to-origin (RTO) costs the brand ₹150–₹200 in freight.
 
-## 3. Current Workflow vs. Pilot Workflow
-**Today:** Courier marks attempt failed → NDR logged in TMS → exported to spreadsheet → desk manually dials customer hours later → ~65% unreached or past cutoff → manual TMS edit → courier penalties on retries or brand churn from 31% RTO.
+| User | Need |
+|---|---|
+| Customer | Reply in English, Hinglish, Hindi or Tamil. Choose a new slot, correct an address, switch to prepaid, decline or opt out. |
+| NDR desk | See the case priority, reply and handoff evidence, and take over the conversation. |
+| Ops lead | Track outreach, confirmed resolutions, elapsed time, final delivery and RTO rates when the data is available. |
+| TMS and compliance | Handle flaky writes, protect customer details and prevent duplicate bookings, unwanted contact and unauthorized promises. |
 
-**Pilot ("DellOS | NDR Rescue"):**
-1. **Ingest:** Poll TMS `GET /v1/ndr?status=open&per_page=50` (and optionally accept `POST /api/tms/webhook` `ndr.created`), deduplicating by `ndr_id` and polling continuously because webhooks drop events.
-2. **Engage:** Immediately open a tailored chat for the NDR `reason_code` (`CUSTOMER_NOT_REACHABLE`, `FUTURE_DELIVERY_REQUESTED`, `ADDRESS_ISSUE`, `COD_NOT_READY`, `CUSTOMER_REFUSED`) in the customer's preferred/detected language.
-3. **Validate & Confirm:** Validate re-attempt dates (**today to +3 days IST, no Sundays**), slots (**morning / afternoon / evening**), and pincode serviceability (`GET /v1/pincodes/{pincode}`) against TMS rules. Confirm the structured outcome with the customer before writing back.
-4. **Act safely:** Write back via idempotent TMS endpoints (`reattempt`, `address`, `payment-mode`, `rto`, `opt-out`) with a deterministic `Idempotency-Key`, shared 30 req/min/key limiter, retry/backoff, and lost-write reconciliation (`GET /v1/shipments/{awb}`).
-5. **Escalate & Control:** Send **at most one reminder** on no reply (configurable, default 20 min assumption), then hand off to ops with a summary. Allow human takeover at any time (pausing automation).
+## Pilot workflow
 
-## 4. Measurable Goals (4-Week Pilot)
-| Metric | Baseline | 4-Week Target | Pilot Measurement Honesty |
-|---|---|---|---|
-| **RTO rate (pilot brands)** | 31% | **< 24%** | Requires final delivery/RTO feed from TMS; shown as *Unavailable* if feed lacks final outcome. |
-| **Re-attempt success rate** | — | **> 70%** | Distinguished from *TMS-confirmed reattempt scheduled*. |
-| **Median time to resolve** | Hours (manual) | **< 2 hours** | Measured from NDR creation / conversation start to confirmed outcome. |
-| **First outreach SLA** | Hours (manual) | **< 30 min** | Tracked via SLA countdown on each case. |
-| **Customer reach rate** | ~35% | **> 65%** (pilot aim) | `contacted / total_open_cases`. |
-| **Unit cost per rescued shipment** | Manual desk | **≤ ₹10** | Honest breakdown: messaging/infra + LLM token cost (₹0 for deterministic engine). |
-| **Double re-attempt incidents** | Occurred last quarter | **0** | Enforced via deterministic `Idempotency-Key` + read-after-uncertain-write. |
+1. Poll open NDRs in pages of 50 and accept authenticated webhook events. Deduplicate by NDR ID. Track outreach from the failed-attempt timestamp.
+2. Open a localized conversation for one of five feed reasons. Use a labeled browser simulation for the FDE build.
+3. Collect and confirm a structured outcome. Reattempts are today through three days ahead in IST, excluding Sundays. Slots are morning, afternoon and evening. For address changes, collect the house or flat number, landmark and six-digit pincode, then check serviceability in TMS.
+4. Write confirmed changes to TMS and record an audit timeline. Retry transient errors using the same idempotency key. Reconcile a missing write response against the shipment. Route an unverifiable write to the desk.
+5. On no reply, send one reminder and then hand off. A reply cancels both timers. Takeover pauses automation. STOP cancels reminders, blocks outbound contact, and triggers TMS opt-out.
 
-## 5. Scope & Non-Scope
-**In scope (pilot):**
-- Multilingual WhatsApp-style web chat (clearly labeled as a web chat simulation — no real WhatsApp Business API delivery in sandbox).
-- All 5 NDR reason codes in the dataset (EN, Hinglish, Hindi Devanagari, Tamil script).
-- Full TMS client (pagination, shared rate limiter, retries/backoff, idempotency, uncertain-write reconciliation, webhook + polling).
-- Hard-coded safety guardrails (PII masking in prompts/logs, forbidden promises filter, STOP opt-out blocking, date/slot/pincode validation).
-- Ops console with live filters, conversation view, timeline, human takeover, metrics, SLA badges, and per-brand config (cannot override global safety).
-- Exact automated eval hooks (`/api/eval/conversations`, `/api/eval/conversations/{id}/messages`) gated by `ENABLE_EVAL_HOOKS`.
-- 300-conversation eval harness + integration tests for hidden/edge cases.
+## Measure the four-week pilot
 
-**Out of scope (pilot):**
-- Real WhatsApp BSP / Twilio / Gupshup template approval & live delivery.
-- Payment gateway collection/webhooks (TMS generates the mock `payment_link`).
-- Automated outbound voice calls (deferred unless consent, telephony access, and the 1-reminder policy explicitly allow; not faked).
-- Live final-delivery tracking/courier app UI modifications.
-- Offering brand-funded discounts, refunds, or free delivery.
+| Metric | Pilot target and evidence |
+|---|---|
+| First outreach | Within 30 minutes of the failed attempt. Compare TMS attempt and first-message timestamps. |
+| Median time to resolve | Under two hours. Track elapsed time to a confirmed outcome. |
+| Final RTO rate | Below 24% from a 31% baseline. Requires final shipment outcomes. |
+| Reattempt success | Above 70%. Requires delivery outcomes after the reattempt. |
+| Cost per rescued shipment | Up to ₹10 per the kick-off. Join actual messaging and infrastructure spend to verified deliveries. |
 
-## 6. Key Risks & Mitigations
-| Risk | Impact | Mitigation |
-|---|---|---|
-| **Lost write response on flaky TMS** | Duplicate reschedule → courier penalty | Deterministic `Idempotency-Key` per logical action + `GET /v1/shipments/{awb}` reconciliation on timeout/5xx. Mark `UNCERTAIN` if unverifiable — never silently mark success. |
-| **TMS 30 req/min/key limit** | 429 cascade / stalled ops | Shared per-key token-bucket/queue rate limiter honoring `Retry-After`. |
-| **STOP policy conflict** *(documented)* | Legal risk vs. sample expectation | Client brief says *"Customers who say STOP must not be messaged again"*, while 15 `opt_out` sample cases say *"confirm opt-out once, send nothing more"*. **Decision:** follow the stricter brief (**0 outbound messages after STOP**, immediate local block + cancel reminders + call `/opt-out`, preserving local block even if TMS fails). Documented flag `OPT_OUT_SEND_CONFIRMATION` (default `false`) exists only if official clarification authorizes one confirmation. |
-| **PII leakage to AI vendor** | Legal violation | Mask phones, emails, pincodes, street addresses, and free-text PII **before** any LLM prompt or structured log. Core flow runs deterministically with zero external PII transmission. |
-| **False promises (refund/discount/free)** | Brand billing dispute | Application-level output filter blocks promise phrasing in EN/Hinglish/HI/TA before any message is returned. |
-| **Wrong reschedule (e.g., Sunday / invalid pincode)** | Wasted courier trip | Server-side IST calendar check (today..+3d, no Sunday) and `GET /v1/pincodes/{pincode}` before any TMS write. |
-| **Webhook drops** | Missed NDRs | Always poll `GET /v1/ndr` alongside webhook endpoint; dedupe by `ndr_id`. |
-| **Low-confidence / unverified "rescued" metric** | Misleading ops decisions | UI separates *TMS-confirmed actions* from *actual delivered/rescued* and shows *Unavailable* when final delivery status is absent. |
+## Scope, controls and dependencies
 
-## 7. Week-1 Rollout Measurement Plan
-Track daily on pilot brands: (1) NDR-to-first-message p50/p95 latency (<30m target), (2) reply rate & resolution rate by reason code and language, (3) TMS write error/retry/uncertain-outcome count (0 double-bookings), (4) human takeover rate and top handoff triggers, (5) STOP opt-out count, (6) cost per rescued shipment (infra + messaging + AI tokens vs. ₹10 cap), and (7) actual next-attempt delivery rate once courier POD data joins back.
+- The build covers the sandbox TMS, multilingual web chat, queue and filters, timeline, operator takeover, reminder and handoff, and evaluation HTTP hooks. Real WhatsApp, live voice, payment settlement and a final proof-of-delivery feed are outside the FDE scope.
+- The mock TMS allows 30 requests per minute per key and can return 429 or 5xx. Share the key budget across serverless instances, respect Retry-After, and keep booking retries idempotent.
+- The app follows the client brief’s zero-message STOP rule. Fifteen supplied examples expect a one-time acknowledgement and are reported as policy conflicts.
+- The conversation engine runs locally with deterministic rules. Phone numbers and addresses stay out of third-party AI prompts. Brand settings cannot override STOP or permit refund, discount or free-delivery promises.
+- Public judging uses disposable sandbox data. Browser sessions own their case queues and brand settings. Live scheduler execution, real outreach and final delivery still need independent verification.

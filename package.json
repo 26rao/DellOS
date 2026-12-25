@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/integration.test.ts",
+    "test": "node --import tsx --test tests/integration.test.ts tests/concurrency.test.ts",
     "eval": "node --import tsx eval/run-eval.ts"
   },
   "dependencies": {

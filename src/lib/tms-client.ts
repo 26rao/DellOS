@@ -43,6 +43,7 @@ export interface SharedRateLimiterConfig {
 }
 
 export interface TmsClientOptions {
+  deadlineAt?: number;
   baseUrl?: string;
   apiKey: string;
   fetchImpl?: typeof fetch;
@@ -105,6 +106,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 export class TmsClient {
+  private readonly deadlineAt: number;
   private readonly baseUrl: string;
   private readonly apiKey: string;
   private readonly keyHash: string;
@@ -117,6 +119,7 @@ export class TmsClient {
   private readonly sharedLimiter: SharedRateLimiterConfig | null;
 
   constructor(opts: TmsClientOptions) {
+    this.deadlineAt = opts.deadlineAt ?? Infinity;
     const cfg = getAppConfig();
     this.baseUrl = (opts.baseUrl || cfg.tmsBaseUrl).replace(/\/+$/, '');
     this.apiKey = opts.apiKey;
@@ -146,10 +149,11 @@ export class TmsClient {
       },
       body: JSON.stringify(args),
       cache: 'no-store',
+      signal: AbortSignal.timeout(this.timeRemaining(5000)),
     });
     if (!res.ok) throw new Error(`Redis rate limiter HTTP ${res.status}`);
     const body = (await res.json()) as { result: T; error?: string };
-    if (body.error) throw new Error(`Redis rate limiter error: ${body.error}`);
+    if (body.error) throw new Error('Redis rate limiter command failed.');
     return body.result;
   }
 
@@ -161,6 +165,18 @@ export class TmsClient {
       buckets.set(this.keyHash, state);
     }
     return state;
+  }
+
+  private timeRemaining(cap: number): number {
+    const remaining = Math.min(cap, this.deadlineAt - Date.now());
+    if (remaining <= 0) throw new TmsApiError('TMS request budget exceeded.', 503, { code: 'REQUEST_BUDGET_EXCEEDED' });
+    return Math.max(1, Math.floor(remaining));
+  }
+
+  private async wait(ms: number): Promise<void> {
+    if (ms <= 0) return;
+    await sleep(this.timeRemaining(ms));
+    this.timeRemaining(1);
   }
 
   /**
@@ -197,7 +213,7 @@ export class TmsClient {
           if (allowed) return;
           const waitMs = Math.min(10_000, Math.max(50, Number(result?.[1] ?? 250)));
           safeLog('info', 'tms.shared_rate_limit_wait', { keyHash: this.keyHash, waitMs });
-          await sleep(waitMs);
+          await this.wait(waitMs);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (requireShared) {
@@ -224,7 +240,7 @@ export class TmsClient {
       while (true) {
         const now = Date.now();
         if (bucket.blockedUntilMs > now) {
-          await sleep(bucket.blockedUntilMs - now);
+          await this.wait(bucket.blockedUntilMs - now);
           continue;
         }
         const cutoff = now - 60_000;
@@ -235,7 +251,7 @@ export class TmsClient {
         }
         const waitMs = Math.max(50, bucket.timestamps[0] + 60_000 - now + 20);
         safeLog('info', 'tms.rate_limit_wait', { keyHash: this.keyHash, waitMs });
-        await sleep(waitMs);
+        await this.wait(waitMs);
       }
     });
     bucket.queue = run.catch(() => {});
@@ -275,7 +291,7 @@ export class TmsClient {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       await this.acquireRateSlot();
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      const timer = setTimeout(() => controller.abort(), this.timeRemaining(this.timeoutMs));
 
       try {
         const headers: Record<string, string> = {
@@ -291,9 +307,8 @@ export class TmsClient {
           body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
           signal: controller.signal,
         });
-        clearTimeout(timer);
-
         const text = await res.text();
+        clearTimeout(timer);
         let parsed: unknown = null;
         try {
           parsed = text ? JSON.parse(text) : null;
@@ -306,7 +321,7 @@ export class TmsClient {
         }
 
         const errObj = (parsed as { error?: { code?: string; message?: string } })?.error;
-        const msg = errObj?.message || `TMS HTTP ${res.status}`;
+        const msg = `TMS HTTP ${res.status}`;
         const retryAfterMs = this.parseRetryAfterMs(res.headers.get('retry-after'));
 
         if (res.status === 429) {
@@ -315,7 +330,7 @@ export class TmsClient {
           lastErr = new TmsApiError(msg, 429, { code: errObj?.code || 'RATE_LIMITED', retryAfterMs: wait, body: parsed });
           safeLog('warn', 'tms.http_429', { path, attempt, waitMs: wait, keyHash: this.keyHash });
           if (attempt < maxAttempts) {
-            if (!this.disableWait) await sleep(wait);
+            if (!this.disableWait) await this.wait(wait);
             continue;
           }
           throw lastErr;
@@ -326,7 +341,7 @@ export class TmsClient {
           safeLog('warn', 'tms.http_5xx', { path, status: res.status, attempt, keyHash: this.keyHash });
           if (attempt < maxAttempts) {
             const backoff = this.baseBackoffMs * 2 ** (attempt - 1) + Math.floor(Math.random() * 80);
-            if (!this.disableWait) await sleep(Math.min(5000, backoff));
+            if (!this.disableWait) await this.wait(Math.min(5000, backoff));
             continue;
           }
           throw lastErr;
@@ -340,10 +355,10 @@ export class TmsClient {
           throw err;
         }
         lastErr = err instanceof Error ? err : new Error(String(err));
-        safeLog('warn', 'tms.network_error', { path, method, attempt, message: lastErr.message, keyHash: this.keyHash });
+        safeLog('warn', 'tms.network_error', { method, attempt, keyHash: this.keyHash });
         if (attempt < maxAttempts) {
           const backoff = this.baseBackoffMs * 2 ** (attempt - 1) + Math.floor(Math.random() * 80);
-          if (!this.disableWait) await sleep(Math.min(5000, backoff));
+          if (!this.disableWait) await this.wait(Math.min(5000, backoff));
           continue;
         }
         throw lastErr;
@@ -363,11 +378,15 @@ export class TmsClient {
   }
 
   async listOpenNdrs(opts?: { status?: 'open' | 'closed'; maxPages?: number; perPage?: number }): Promise<TmsNdrEvent[]> {
+    return (await this.readOpenNdrPages(opts)).data;
+  }
+
+  async readOpenNdrPages(opts?: { status?: 'open' | 'closed'; maxPages?: number; perPage?: number; page?: number }) {
     const status = opts?.status || 'open';
     const perPage = Math.min(50, Math.max(1, opts?.perPage ?? 50));
     const maxPages = opts?.maxPages ?? 5;
     const all: TmsNdrEvent[] = [];
-    let page: number | null = 1;
+    let page: number | null = opts?.page ?? 1;
     let count = 0;
 
     while (page !== null && count < maxPages) {
@@ -384,7 +403,7 @@ export class TmsClient {
       page = resp.data?.next_page ?? null;
       count++;
     }
-    return all;
+    return { data: all, nextPage: page };
   }
 
   async getShipment(awb: string): Promise<TmsShipment> {
@@ -481,7 +500,13 @@ export class TmsClient {
 
         if (attempt < maxAttempts) {
           const backoff = this.baseBackoffMs * 2 ** (attempt - 1) + Math.floor(Math.random() * 80);
-          if (!this.disableWait) await sleep(Math.min(4000, backoff));
+          if (!this.disableWait) {
+            try {
+              await this.wait(Math.min(4000, backoff));
+            } catch {
+              break;
+            }
+          }
         }
       }
     }
@@ -572,6 +597,7 @@ export async function createSandboxTenant(name = 'dellos-ndr-rescue', baseUrl?: 
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name }),
+    signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) throw new Error(`Failed to create sandbox tenant: HTTP ${res.status}`);
   return (await res.json()) as { tenant_id: string; api_key: string; ndr_events: number };

@@ -8,11 +8,14 @@ export const dynamic = 'force-dynamic';
 
 async function run(req: NextRequest) {
   const cfg = getAppConfig();
-  if (cfg.isVercelProd && !cfg.cronSecret) {
-    return NextResponse.json({ error: 'CRON_SECRET is required in production.' }, { status: 503 });
+  if (!cfg.cronSecret) {
+    return NextResponse.json({ error: 'CRON_SECRET is required.' }, { status: 503 });
   }
-  if (cfg.cronSecret && !isCronAuthorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  if (cfg.requireSharedRedis && !(cfg.upstashUrl && cfg.upstashToken)) {
+    return NextResponse.json({ error: 'Shared storage is unavailable.' }, { status: 503 });
   }
 
   if (!cfg.tmsApiKey) {
@@ -30,15 +33,15 @@ async function run(req: NextRequest) {
     return NextResponse.json({ ok: true, skipped_overlap: true, at: new Date().toISOString() });
   }
   try {
-    const result = await pollTmsOpenNdrs({ apiKey: cfg.tmsApiKey, maxPages: 3, perPage: 50 });
+    const result = await pollTmsOpenNdrs({ apiKey: cfg.tmsApiKey, maxPages: 3, perPage: 50, scheduled: true });
     return NextResponse.json({ ok: true, skipped_overlap: false, ...result, at: new Date().toISOString() });
   } catch (err) {
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : String(err), at: new Date().toISOString() },
+      { ok: false, error: 'Could not poll sandbox TMS.', at: new Date().toISOString() },
       { status: 502 },
     );
   } finally {
-    await store.releaseLock('cron:poll');
+    await store.releaseLock('cron:poll', locked);
   }
 }
 

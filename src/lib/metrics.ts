@@ -94,12 +94,7 @@ export function computeMetrics(cases: ConversationCase[]): OpsMetrics {
     cost_assumptions: {
       whatsapp_msg_inr: cfg.estWhatsappMsgCostInr,
       infra_per_case_inr: cfg.estInfraPerCaseInr,
-      llm_mode:
-        cfg.geminiApiKey
-          ? `gemini:${cfg.geminiModel} (fallback only, PII-masked)`
-          : cfg.openaiApiKey
-            ? `openai:${cfg.openaiModel} (fallback only, PII-masked)`
-            : 'deterministic (₹0.00 LLM token cost)',
+      llm_mode: 'deterministic (₹0.00 LLM token cost)',
     },
     by_reason: byReason,
     by_language: byLanguage,

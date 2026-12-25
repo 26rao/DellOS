@@ -2,7 +2,7 @@ import type { BrandConfig, Language } from './types';
 
 export const GLOBAL_SAFETY_RULES = {
   no_messages_after_stop: true,
-  mask_pii_before_llm_and_logs: true,
+  mask_pii_in_logs: true,
   forbid_refund_discount_free_promises: true,
   max_reminders: 1,
   reattempt_min_offset_days: 0,
@@ -23,12 +23,6 @@ export function getAppConfig() {
     enableEvalHooks: (process.env.ENABLE_EVAL_HOOKS || 'false').toLowerCase() === 'true',
     reminderDelayMinutes,
     opsHandoffDelayMinutes,
-    // Strict client brief default: NEVER send any message after STOP unless official clarification overrides.
-    optOutSendConfirmation: (process.env.OPT_OUT_SEND_CONFIRMATION || 'false').toLowerCase() === 'true',
-    geminiApiKey: process.env.GEMINI_API_KEY || '',
-    geminiModel: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
-    openaiApiKey: process.env.OPENAI_API_KEY || '',
-    openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
     webhookSecret: process.env.WEBHOOK_SECRET || '',
     cronSecret: process.env.CRON_SECRET || '',
     estWhatsappMsgCostInr,

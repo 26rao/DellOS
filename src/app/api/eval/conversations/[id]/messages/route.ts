@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAppConfig } from '@/lib/config';
-import { handleCustomerMessage } from '@/lib/orchestrator';
+import { CaseBusyError, handleCustomerMessage } from '@/lib/orchestrator';
 import { safeLog } from '@/lib/safety';
 
 export const dynamic = 'force-dynamic';
@@ -22,21 +22,21 @@ export async function POST(
     return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
   }
 
-  const text = typeof body.text === 'string' ? body.text : '';
+  const text = typeof body?.text === 'string' ? body.text : '';
   if (!id || !text.trim()) {
     return NextResponse.json({ error: 'Conversation id and non-empty "text" are required.' }, { status: 400 });
   }
 
   try {
-    const res = await handleCustomerMessage(id, text);
+    const res = await handleCustomerMessage(id, text, { evalOnly: true });
     // Exact contract: {"messages": [{"text": "..."}]}
     return NextResponse.json({
       messages: res.messages.map((m) => ({ text: m.text })),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    safeLog('error', 'eval.message_failed', { conversation_id: id, error: msg });
-    const status = /not found/i.test(msg) ? 404 : 500;
-    return NextResponse.json({ error: msg }, { status });
+    const status = /not found/i.test(msg) ? 404 : err instanceof CaseBusyError ? 503 : 500;
+    safeLog('error', 'eval.message_failed', { status });
+    return NextResponse.json({ error: status === 404 ? 'Conversation not found.' : 'Could not process evaluator message.' }, { status });
   }
 }

@@ -119,6 +119,7 @@ export interface BrandConfig {
 
 export interface ConversationCase {
   conversation_id: string;
+  demo_session_id?: string;
   ndr_id: string;
   awb: string;
   brand: string;
@@ -147,6 +148,7 @@ export interface ConversationCase {
   next_recommended_action?: string | null;
   sla_due_at: string;
   pending_action: PendingAction | null;
+  draft_reattempt_date?: string | null;
   draft_address: Partial<{ line1: string; landmark: string; city: string; pincode: string }> | null;
   last_write_outcome?: {
     action: string;

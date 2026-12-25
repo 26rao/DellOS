@@ -1,19 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getStore } from '@/lib/store';
-import { sendOperatorMessage, setHumanTakeover } from '@/lib/orchestrator';
+import { CaseBusyError, sendOperatorMessage, setHumanTakeover } from '@/lib/orchestrator';
+import { ownsDemoCase, limitPublicWrite } from '@/lib/demo-session';
 import { sanitizeCase } from '@/lib/safety';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
   const { id } = await context.params;
+  if (!await ownsDemoCase(req, id)) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
   const store = getStore();
   const c = await store.getCase(id);
   if (!c) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
-  return NextResponse.json({ case: sanitizeCase(c) });
+  return NextResponse.json({ case: sanitizeCase(c) }, { headers: { 'Cache-Control': 'private, no-store' } });
 }
 
 export async function PATCH(
@@ -21,9 +23,11 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> },
 ) {
   const { id } = await context.params;
+  if (!await ownsDemoCase(req, id)) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
+  const denied = await limitPublicWrite(req, 'operator', 60);
+  if (denied) return denied;
   let body: {
     action?: 'takeover' | 'release' | 'operator_message';
-    operator_name?: string;
     text?: string;
   };
   try {
@@ -32,7 +36,8 @@ export async function PATCH(
     return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
   }
 
-  const operatorName = (body.operator_name || 'Ops Desk').trim();
+  if (!body?.action) return NextResponse.json({ error: 'An operator action is required.' }, { status: 400 });
+  const operatorName = 'Ops Desk';
 
   try {
     if (body.action === 'takeover') {
@@ -46,7 +51,7 @@ export async function PATCH(
       return NextResponse.json({ case: sanitizeCase(updated) });
     }
     if (body.action === 'operator_message') {
-      if (!body.text?.trim()) {
+      if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 2000) {
         return NextResponse.json({ error: 'Non-empty text required.' }, { status: 400 });
       }
       const updated = await sendOperatorMessage(id, body.text, operatorName);
@@ -56,8 +61,8 @@ export async function PATCH(
     return NextResponse.json({ error: 'Unsupported action.' }, { status: 400 });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: 409 },
+      { error: err instanceof CaseBusyError ? err.message : 'Operator action could not be applied.' },
+      { status: err instanceof CaseBusyError ? 503 : 409 },
     );
   }
 }

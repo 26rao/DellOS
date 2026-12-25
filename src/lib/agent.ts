@@ -6,15 +6,12 @@ import type {
   PendingAction,
   ReasonCode,
 } from './types';
-import { getAppConfig } from './config';
 import {
   addIstDays,
   enforceNoForbiddenPromises,
   getValidReattemptDates,
   isStopRequest,
   isValidPincodeFormat,
-  maskPiiInText,
-  safeLog,
   validateReattemptDate,
   validateSlot,
 } from './safety';
@@ -38,7 +35,7 @@ export type AgentDecision =
   | { kind: 'already_confirmed' }
   | { kind: 'reschedule_change_request'; existing: { date: string; slot: string }; requested: { date: string; slot: DeliverySlot } }
   | { kind: 'dispute_reason'; reply: string }
-  | { kind: 'ask_followup'; reply: string; draftAddress?: ConversationCase['draft_address']; markUnclear?: boolean; needsAttentionReason?: string; clearPending?: boolean };
+  | { kind: 'ask_followup'; reply: string; draftAddress?: ConversationCase['draft_address']; draftReattemptDate?: string; markUnclear?: boolean; needsAttentionReason?: string; clearPending?: boolean };
 
 export function normalizeLanguage(lang: string | null | undefined, fallback: Language = 'en'): Language {
   if (!lang) return fallback;
@@ -260,10 +257,11 @@ function isNegativeConfirmation(text: string): boolean {
 
 function isRtoRequest(text: string): boolean {
   if (isNegatedCancel(text)) return false;
+  if (isNegatedPrepaid(text) && !/\b(cancel|return|rto)\b|रद्द|वापस|ரத்து|திருப்பி/i.test(text)) return false;
   if (extractCancelReason(text)) return true;
   return (
     /^(?:please\s+)?(?:cancel|return|rto)(?:\s+please)?[!.,।\s]*$/i.test(text.trim()) ||
-    /\b(want\s+to\s+cancel|need\s+to\s+cancel|like\s+to\s+cancel|dont\s+want|don't\s+want|do\s+not\s+want|not\s+want|cancel\s+it|cancel\s+order|cancel\s+my\s+order|cancel\s+this|cancel\s+the\s+order|return\s+it|return\s+this|return\s+the\s+order|send\s+it\s+back|mark\s+rto|confirm\s+rto|refuse\s+delivery)\b/i.test(
+    /\b(want\s+to\s+cancel|need\s+to\s+cancel|like\s+to\s+cancel|(?:don'?t|do\s+not)\s+want\s+(?:it|this\s+(?:order|parcel)|the\s+(?:order|parcel|delivery))|cancel\s+it|cancel\s+order|cancel\s+my\s+order|cancel\s+this|cancel\s+the\s+order|return\s+it|return\s+this|return\s+the\s+order|send\s+it\s+back|mark\s+rto|confirm\s+rto|refuse\s+delivery)\b/i.test(
       text,
     ) ||
     /\b(nahi\s+chahiye|nhi\s+chahiye|wapas\s+le\s+jao|wapas\s+bhej|cancel\s+karo|cancel\s+kar\s+do|cancel\s+karna\s+hai|cancel\s+kijiye|rto\s+kar\s*do|return\s+karo|return\s+kar\s*do|mat\s+bhejo)\b/i.test(
@@ -294,7 +292,7 @@ function isPrepaidRequest(text: string): boolean {
 
 function extractSlot(text: string): { slot?: DeliverySlot; unsupported?: string } {
   const t = text.toLowerCase();
-  if (/\b(morning|subah|subha|am)\b/.test(t) || /सुबह/.test(text) || /காலை/.test(text)) {
+  if (/\b(morning|subah|subha)\b|\d\s*a\.?m\b/.test(t) || /सुबह/.test(text) || /காலை/.test(text)) {
     return { slot: 'morning' };
   }
   if (/\b(afternoon|dopahar|dopehar|noon|dophar)\b/.test(t) || /दोपहर/.test(text) || /மதியம்/.test(text)) {
@@ -718,101 +716,6 @@ export function msgActionDisabledForBrand(lang: Language, brand: string, actionL
   return m[lang];
 }
 
-export function msgOptOutConfirmation(lang: Language): string {
-  const m: Record<Language, string> = {
-    en: 'You have been opted out. We will not send any more messages about this shipment.',
-    hinglish: 'Aapko opt-out kar diya gaya hai. Ab is order ke liye koi aur message nahi aayega.',
-    hi: 'आपको ऑप्ट-आउट कर दिया गया है। अब इस ऑर्डर के लिए कोई और संदेश नहीं भेजा जाएगा।',
-    ta: 'நீங்கள் செய்திகளில் இருந்து நீக்கப்பட்டுள்ளீர்கள். இனி இந்த ஆர்டர் குறித்து செய்திகள் அனுப்பப்படாது.',
-  };
-  return m[lang];
-}
-
-// --- Optional PII-masked LLM fallback (only invoked if an API key is configured AND deterministic rules did not resolve) ---
-
-export async function tryMaskedLlmFallback(
-  c: ConversationCase,
-  rawCustomerText: string,
-  lang: Language,
-): Promise<{ text: string; tokensIn: number; tokensOut: number; costInr: number } | null> {
-  const cfg = getAppConfig();
-  if (!cfg.geminiApiKey && !cfg.openaiApiKey) return null;
-
-  const maskedInput = maskPiiInText(rawCustomerText);
-  const maskedHistory = c.messages
-    .slice(-4)
-    .map((m) => `${m.role}: ${maskPiiInText(m.text)}`)
-    .join('\n');
-
-  const systemPrompt = [
-    'You are DellOS NDR Rescue assistant for Indian COD deliveries.',
-    `Reply briefly in language code "${lang}" (en=English, hinglish=Roman Hindi, hi=Devanagari Hindi, ta=Tamil script).`,
-    'STRICT RULES: Never promise refunds, discounts, cashback, or free delivery. Never ask for or repeat phone numbers. Valid re-attempt dates are today to +3 days IST excluding Sundays, slots morning/afternoon/evening. Ask the customer clearly for missing details or confirmation.',
-  ].join(' ');
-
-  const userPrompt = `AWB: ${c.awb}, Brand: ${c.brand}, Reason: ${c.reason_code}\nHistory:\n${maskedHistory}\nCustomer: ${maskedInput}`;
-
-  try {
-    if (cfg.geminiApiKey) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.geminiModel)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 160 },
-        }),
-      });
-      if (!res.ok) return null;
-      const body = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-      };
-      const text = body.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      if (!text) return null;
-      const tIn = body.usageMetadata?.promptTokenCount ?? 200;
-      const tOut = body.usageMetadata?.candidatesTokenCount ?? 60;
-      // Approximate Gemini Flash cost converted to INR (~₹85/USD)
-      const costInr = ((tIn * 0.1 + tOut * 0.4) / 1_000_000) * 85;
-      return { text: enforceNoForbiddenPromises(text, lang), tokensIn: tIn, tokensOut: tOut, costInr };
-    }
-
-    if (cfg.openaiApiKey) {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${cfg.openaiApiKey}`,
-        },
-        body: JSON.stringify({
-          model: cfg.openaiModel,
-          temperature: 0.2,
-          max_tokens: 160,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-        }),
-      });
-      if (!res.ok) return null;
-      const body = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
-      };
-      const text = body.choices?.[0]?.message?.content?.trim();
-      if (!text) return null;
-      const tIn = body.usage?.prompt_tokens ?? 200;
-      const tOut = body.usage?.completion_tokens ?? 60;
-      const costInr = ((tIn * 0.15 + tOut * 0.6) / 1_000_000) * 85;
-      return { text: enforceNoForbiddenPromises(text, lang), tokensIn: tIn, tokensOut: tOut, costInr };
-    }
-  } catch (err) {
-    safeLog('warn', 'llm.fallback_failed', { error: err instanceof Error ? err.message : String(err) });
-  }
-  return null;
-}
-
 // --- Main deterministic decision engine ---
 
 export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<AgentDecision> {
@@ -847,7 +750,17 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
 
   // 4. Pending confirmation check (context-aware across natural phrasing & intent switches).
   if (c.pending_action) {
-    if (isAffirmativeForPending(trimmed, c.pending_action.type)) {
+    const pending = c.pending_action;
+    const date = extractDate(trimmed, now);
+    const slot = extractSlot(trimmed);
+    const changedReattempt = pending.type === 'reattempt' &&
+      (date.invalidReason || (date.date && date.date !== pending.payload.date)
+        || slot.unsupported || (slot.slot && slot.slot !== pending.payload.slot));
+    const changedAddress = pending.type === 'address_update' && extractAddressComponents(trimmed).looksLikeAddress;
+    const pivotMarker = /\b(?:but|actually|instead|rather|lekin)\b|लेकिन|बल्कि|ஆனால்/.test(trimmed.toLowerCase());
+    const rejected = (pending.type === 'rto' && isNegatedCancel(trimmed))
+      || (pending.type === 'prepaid' && isNegatedPrepaid(trimmed));
+    if (!changedReattempt && !changedAddress && !pivotMarker && !rejected && isAffirmativeForPending(trimmed, pending.type)) {
       if (!brandConfig.allowed_actions.includes(c.pending_action.type)) {
         return {
           kind: 'ask_followup',
@@ -861,9 +774,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       }
       return { kind: 'confirm_action', pending: c.pending_action };
     }
-    const cancelRtoBackout =
-      c.pending_action.type === 'rto' &&
-      (isNegatedCancel(trimmed) || isNegativeConfirmation(trimmed));
+    const cancelRtoBackout = c.pending_action.type === 'rto' && isNegativeConfirmation(trimmed);
     const otherReject = c.pending_action.type !== 'rto' && isNegativeConfirmation(trimmed);
     // Do NOT treat bare "cancel" on non-RTO pending actions as mere negation if customer wants RTO —
     // let step 6 handle "cancel" as a pivot to RTO.
@@ -879,6 +790,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
         reply: enforceNoForbiddenPromises(msgAskClarify(lang, c.reason_code), lang),
       };
     }
+    if (rejected || pivotMarker) c.pending_action = null;
   }
 
   // 4b. Duplicate affirmative confirmation after action already confirmed (e.g. double-tap "Yes, correct").
@@ -1079,13 +991,15 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       };
     }
     const validDates = getValidReattemptDates(now);
-    const chosenDate = dateEx.date || validDates[0];
+    const chosenDate = dateEx.date || (c.draft_reattempt_date && validDates.includes(c.draft_reattempt_date)
+      ? c.draft_reattempt_date : validDates[0]);
     const chosenSlot = slotEx.slot;
 
     if (!chosenSlot) {
       return {
         kind: 'ask_followup',
         clearPending: true,
+        draftReattemptDate: chosenDate,
         reply: enforceNoForbiddenPromises(
           lang === 'en'
             ? `Got it, ${chosenDate}. Which time slot works best: morning, afternoon, or evening?`
@@ -1149,6 +1063,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     kind: 'ask_followup',
     reply: enforceNoForbiddenPromises(msgAskClarify(lang, c.reason_code), lang),
     markUnclear: true,
+    clearPending: true,
     needsAttentionReason: c.unclear_count + 1 >= 2 ? 'repeated_unclear_replies' : undefined,
   };
 }

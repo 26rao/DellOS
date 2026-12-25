@@ -1,20 +1,13 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { ArrowLeft, Info, MessageSquare, Plus, Send, ShieldCheck, WifiOff } from 'lucide-react';
+import { ArrowLeft, Info, MessageSquare, Plus, Send, WifiOff } from 'lucide-react';
+import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/components/case-status';
 import type { ConversationCase, Language } from '@/lib/types';
 
 type SafeCase = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
-
-const REASON_LABELS: Record<string, string> = {
-  CUSTOMER_NOT_REACHABLE: 'Customer unreachable',
-  FUTURE_DELIVERY_REQUESTED: 'Requested later date',
-  ADDRESS_ISSUE: 'Address issue',
-  COD_NOT_READY: 'Cash not ready',
-  CUSTOMER_REFUSED: 'Delivery refused',
-};
 
 const QUICK_REPLIES = [
   { label: 'Tomorrow evening', text: 'Tomorrow evening works please' },
@@ -33,17 +26,43 @@ function ChatContent() {
 
   const [cases, setCases] = useState<SafeCase[]>([]);
   const [activeId, setActiveId] = useState<string | null>(initialCaseId);
-  const [activeCase, setActiveCase] = useState<SafeCase | null>(null);
+  const [caseSnapshot, setCaseSnapshot] = useState<SafeCase | null>(null);
+  const selectedId = useRef(initialCaseId);
+  const transcript = useRef<HTMLDivElement>(null);
   const [input, setInput] = useState('');
   const [loadingList, setLoadingList] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
+  const [caseLoadError, setCaseLoadError] = useState<string | null>(null);
+  const [retryRead, setRetryRead] = useState(0);
+  const [sendingId, setSendingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [lastFailedText, setLastFailedText] = useState<string | null>(null);
   const [reason, setReason] = useState('CUSTOMER_NOT_REACHABLE');
   const [lang, setLang] = useState<Language>('en');
   const [notice, setNotice] = useState<string | null>(null);
   const [showListOnMobile, setShowListOnMobile] = useState(!initialCaseId);
+  const activeCase = caseSnapshot?.conversation_id === activeId ? caseSnapshot : null;
+  const sending = sendingId !== null;
+
+  const selectCase = useCallback((id: string | null) => {
+    if (selectedId.current === id) return;
+    selectedId.current = id;
+    setActiveId(id);
+    setInput('');
+    setNotice(null);
+    setLastFailedText(null);
+    setCaseLoadError(null);
+  }, []);
+
+  const acceptCase = useCallback((next: SafeCase) => {
+    if (selectedId.current !== next.conversation_id) return;
+    setCaseSnapshot((previous) =>
+      previous?.conversation_id === next.conversation_id && previous.updated_at > next.updated_at
+        ? previous
+        : next,
+    );
+  }, []);
 
   const loadCases = useCallback(async () => {
     try {
@@ -53,55 +72,64 @@ function ChatContent() {
       const list = json.cases || [];
       setCases(list);
       setLoadError(null);
-      setActiveId((prev) => {
-        if (prev && list.some((c) => c.conversation_id === prev)) return prev;
-        return list[0]?.conversation_id ?? null;
-      });
+      if (!list.some((c) => c.conversation_id === selectedId.current)) {
+        selectCase(list[0]?.conversation_id ?? null);
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to reach server.');
     } finally {
       setLoadingList(false);
     }
-  }, []);
+  }, [selectCase]);
 
-  const loadCase = useCallback(async (id: string) => {
+  const loadCase = useCallback(async (id: string, signal: AbortSignal) => {
     try {
-      const res = await fetch(`/api/cases/${id}`, { cache: 'no-store' });
-      if (res.ok) {
-        const json = (await res.json()) as { case: SafeCase };
-        setActiveCase(json.case);
+      const res = await fetch(`/api/cases/${id}`, { cache: 'no-store', signal });
+      if (!res.ok) throw new Error(res.status === 404 ? 'This case is unavailable in this browser.' : 'The conversation could not be loaded.');
+      const json = (await res.json()) as { case: SafeCase };
+      if (!signal.aborted && selectedId.current === id) {
+        acceptCase(json.case);
+        setCaseLoadError(null);
       }
     } catch {
-      // handled gracefully via existing view state
+      if (!signal.aborted && selectedId.current === id) setCaseLoadError('The conversation could not be loaded.');
     }
-  }, []);
+  }, [acceptCase]);
 
   useEffect(() => {
     void loadCases();
   }, [loadCases]);
 
   useEffect(() => {
-    if (activeId) void loadCase(activeId);
-    else setActiveCase(null);
-  }, [activeId, loadCase]);
+    if (!activeId) return;
+    const controller = new AbortController();
+    void loadCase(activeId, controller.signal);
+    return () => controller.abort();
+  }, [activeId, loadCase, retryRead]);
+
+  useEffect(() => {
+    const log = transcript.current;
+    if (log) log.scrollTop = log.scrollHeight;
+  }, [activeCase?.conversation_id, activeCase?.messages.length, notice, showListOnMobile]);
 
   const sendMessage = async (textToSend?: string) => {
     const text = (textToSend ?? input).trim();
-    if (!text || !activeId || sending) return;
-    setSending(true);
+    const id = activeCase?.conversation_id;
+    if (!text || !id || selectedId.current !== id || sending) return;
+    setSendingId(id);
     setNotice(null);
     setLastFailedText(null);
     if (!textToSend) setInput('');
     try {
-      const res = await fetch(`/api/cases/${activeId}/chat`, {
+      const res = await fetch(`/api/cases/${id}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
       });
       const json = (await res.json()) as { case: SafeCase; messages: Array<{ text: string }>; error?: string };
       if (!res.ok) throw new Error(json.error || 'Failed to send message.');
-      setActiveCase(json.case);
-      if (json.messages.length === 0) {
+      acceptCase(json.case);
+      if (selectedId.current === id && json.messages.length === 0) {
         setNotice(
           json.case.opted_out
             ? 'Opt-out enforced: 0 outbound messages sent, local block saved, queued reminders cancelled.'
@@ -112,16 +140,18 @@ function ChatContent() {
       }
       await loadCases();
     } catch (e) {
-      setLastFailedText(text);
-      setNotice(e instanceof Error ? e.message : 'Could not send message.');
+      if (selectedId.current === id) {
+        setLastFailedText(text);
+        setNotice(e instanceof Error ? e.message : 'Could not send message.');
+      }
     } finally {
-      setSending(false);
+      setSendingId(null);
     }
   };
 
   const createTestCase = async () => {
     setCreating(true);
-    setNotice(null);
+    setCreateError(null);
     try {
       const res = await fetch('/api/tms/sandbox-ndr', {
         method: 'POST',
@@ -131,27 +161,28 @@ function ChatContent() {
       const json = (await res.json()) as { case?: SafeCase; error?: string };
       if (!res.ok || !json.case) throw new Error(json.error || 'Could not create test case in TMS sandbox.');
       await loadCases();
-      setActiveId(json.case.conversation_id);
-      setActiveCase(json.case);
+      selectCase(json.case.conversation_id);
+      acceptCase(json.case);
       setShowListOnMobile(false);
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Unable to reach TMS sandbox.');
+      setCreateError(e instanceof Error ? e.message : 'Unable to reach TMS sandbox.');
     } finally {
       setCreating(false);
     }
   };
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-6xl flex-col px-4 py-4">
+    <main className="mx-auto flex h-dvh min-h-[26rem] max-w-6xl flex-col px-3 py-3 sm:px-6 sm:py-6 md:h-auto md:min-h-screen">
       {/* Honest disclosure header */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-        <div className="flex items-center gap-2">
-          <Info className="h-4 w-4 shrink-0 text-amber-700" />
-          <span>
-            <strong>Simulated web chat:</strong> Uses the live TMS sandbox to test multilingual replies and write-back. Does not send real WhatsApp messages.
-          </span>
+      <div className="ops-surface mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
+        <div>
+          <h1 className="text-base font-semibold tracking-tight text-slate-950">Customer chat</h1>
+          <p className="mt-0.5 flex items-start gap-1.5 text-xs text-slate-600">
+            <Info className="mt-0.5 size-3.5 shrink-0 text-blue-700" aria-hidden="true" />
+            <span>Sandbox simulation. Replies use the test TMS. WhatsApp delivery is disabled.</span>
+          </p>
         </div>
-        <Link href="/" className="inline-flex items-center gap-1 font-semibold text-amber-950 hover:underline">
+        <Link href="/" className="ops-link inline-flex items-center gap-1">
           <ArrowLeft className="h-3.5 w-3.5" /> Delivery exceptions
         </Link>
       </div>
@@ -159,13 +190,15 @@ function ChatContent() {
       {loadError && (
         <div className="mb-3 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
           <WifiOff className="h-4 w-4 shrink-0" />
-          Unable to load cases ({loadError}).
+          <span>Unable to load cases ({loadError}).</span>
+          <button type="button" className="ops-link ml-auto" onClick={() => void loadCases()}>Retry</button>
         </div>
       )}
 
       {/* Mobile list/chat toggle */}
-      <div className="mb-3 flex gap-2 md:hidden">
+      <div className="mb-3 flex shrink-0 gap-2 md:hidden">
         <button
+          aria-pressed={showListOnMobile}
           onClick={() => setShowListOnMobile(true)}
           className={`flex-1 rounded-lg border py-1.5 text-xs font-medium ${
             showListOnMobile ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700'
@@ -174,6 +207,7 @@ function ChatContent() {
           Cases ({cases.length})
         </button>
         <button
+          aria-pressed={!showListOnMobile}
           onClick={() => setShowListOnMobile(false)}
           className={`flex-1 rounded-lg border py-1.5 text-xs font-medium ${
             !showListOnMobile ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700'
@@ -183,10 +217,10 @@ function ChatContent() {
         </button>
       </div>
 
-      <div className="grid flex-1 grid-cols-1 gap-4 md:grid-cols-12">
+      <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-3 md:flex-none md:grid-cols-[minmax(220px,285px)_minmax(0,1fr)] md:grid-rows-none md:items-start md:gap-4">
         {/* Sidebar: cases + test case creation */}
-        <aside className={`${showListOnMobile ? 'flex' : 'hidden'} flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3 md:col-span-4 md:flex`}>
-          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+        <aside aria-label="Sandbox conversations" className={`${showListOnMobile ? 'flex' : 'hidden'} ops-surface chat-panel min-w-0 flex-col gap-3 p-3 md:flex`}>
+          <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-xs">
             <div className="font-semibold text-slate-800">Create test case (TMS sandbox)</div>
             <select value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Test case issue" className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
               {Object.entries(REASON_LABELS).map(([k, v]) => (
@@ -202,13 +236,15 @@ function ChatContent() {
             <button
               disabled={creating}
               onClick={() => void createTestCase()}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 py-1.5 font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              className="ops-primary w-full"
             >
               <Plus className="h-3.5 w-3.5" /> {creating ? 'Creating…' : 'Create test case'}
             </button>
+            {createError && <p role="alert" className="leading-relaxed text-rose-800">{createError}</p>}
           </div>
 
           <div className="flex-1 space-y-1.5 overflow-y-auto">
+            <h2 className="px-1 pb-1 text-xs font-semibold text-slate-700">Conversations</h2>
             {loadingList ? (
               <div className="py-8 text-center text-xs text-slate-400">Loading cases…</div>
             ) : cases.length === 0 ? (
@@ -219,24 +255,27 @@ function ChatContent() {
               cases.map((c) => (
                 <button
                   key={c.conversation_id}
+                  aria-pressed={c.conversation_id === activeId}
                   onClick={() => {
-                    setActiveId(c.conversation_id);
+                    selectCase(c.conversation_id);
                     setShowListOnMobile(false);
                   }}
-                  className={`w-full rounded-lg border px-3 py-2 text-left text-xs transition ${
+                  className={`w-full rounded-xl border px-3 py-2.5 text-left text-xs transition focus-visible:outline-2 focus-visible:outline-blue-600 ${
                     c.conversation_id === activeId
-                      ? 'border-emerald-300 bg-emerald-50/70'
+                      ? 'border-blue-300 bg-blue-50'
                       : 'border-slate-100 bg-white hover:bg-slate-50'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 font-medium text-slate-900">
                     <code className="font-mono text-[11px]">{c.awb}</code>
-                    <span className="text-[10px] uppercase text-slate-500">{c.language}</span>
+                    <span className="text-[11px] text-slate-600">{LANG_LABELS[c.language] ?? c.language}</span>
                   </div>
                   <div className="mt-0.5 truncate text-[11px] text-slate-500">
                     {c.brand} · {REASON_LABELS[c.reason_code] || c.reason_code}
                   </div>
-                  <div className="mt-0.5 text-[10px] text-slate-600">{c.status}</div>
+                  <span className={`mt-1 inline-flex rounded-full border px-1.5 py-0.5 text-[10px] ${(STATUS_META[c.status] ?? STATUS_META.OPEN).cls}`}>
+                    {(STATUS_META[c.status] ?? STATUS_META.OPEN).label}
+                  </span>
                 </button>
               ))
             )}
@@ -244,20 +283,22 @@ function ChatContent() {
         </aside>
 
         {/* WhatsApp-style chat frame */}
-        <section className={`${showListOnMobile ? 'hidden' : 'flex'} h-[660px] flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-xs md:col-span-8 md:flex`}>
-          <div className="dellos-navy-surface flex items-center justify-between px-4 py-3 text-white">
+        <section aria-label="Simulated customer chat" aria-busy={Boolean(activeId && !activeCase && !caseLoadError)} className={`${showListOnMobile ? 'hidden' : 'flex'} ops-surface chat-panel min-w-0 flex-col overflow-hidden md:flex`}>
+          <div className="dellos-navy-surface flex shrink-0 items-center justify-between px-4 py-3 text-white">
             <div className="flex min-w-0 items-center gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-400 to-cyan-500 text-sm font-bold text-[#06202a] shadow-md shadow-teal-500/20">
+              <div className="ops-brand-mark shrink-0">
                 D
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-sm font-semibold">
                   <span>Dellivery Support</span>
-                  <ShieldCheck className="h-3.5 w-3.5 text-teal-300" />
                 </div>
-                <div className="truncate text-[11px] text-teal-100/90">
-                  {activeCase ? `${activeCase.awb} · ${activeCase.brand} · ${activeCase.status}` : 'Select or create a test case'}
-                </div>
+                {activeCase ? (
+                  <div className="text-[11px] text-teal-100/90">
+                    <div className="truncate">{activeCase.awb} · {activeCase.brand}</div>
+                    <div>{(STATUS_META[activeCase.status] ?? STATUS_META.OPEN).label}</div>
+                  </div>
+                ) : <div className="text-[11px] text-blue-100">{caseLoadError ? 'Conversation unavailable' : activeId ? 'Loading conversation…' : 'Select or create a test case'}</div>}
               </div>
             </div>
             <span className="shrink-0 rounded-full border border-amber-400/30 bg-amber-400/15 px-2.5 py-0.5 text-[10px] font-semibold text-amber-200">
@@ -265,11 +306,17 @@ function ChatContent() {
             </span>
           </div>
 
-          <div className="chat-wallpaper flex-1 space-y-2.5 overflow-y-auto p-4">
+          <div ref={transcript} role="log" aria-label="Conversation messages" className="chat-wallpaper min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5 sm:p-4">
             {!activeCase ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 rounded-xl bg-white/80 p-6 text-center text-xs text-slate-600">
                 <MessageSquare className="h-7 w-7 text-slate-300" />
-                <p>Select an existing case or click <strong>Create test case</strong> to start a simulated customer chat.</p>
+                {caseLoadError ? (
+                  <>
+                    <p role="alert">{caseLoadError}</p>
+                    <button type="button" className="ops-link" onClick={() => { setCaseLoadError(null); setRetryRead((attempt) => attempt + 1); }}>Retry conversation</button>
+                  </>
+                ) : <p>{activeId ? 'Loading conversation…' : 'Select a case or create a sandbox case to start a chat.'}</p>}
+                {!activeId && <button type="button" onClick={() => setShowListOnMobile(true)} className="ops-link md:hidden">Open case list</button>}
               </div>
             ) : (
               <>
@@ -284,7 +331,7 @@ function ChatContent() {
                     <div
                       className={`max-w-[82%] rounded-xl px-3.5 py-2 text-xs leading-relaxed shadow-xs ${
                         m.role === 'customer'
-                          ? 'rounded-tr-none bg-[#d9fdd3] text-slate-900'
+                          ? 'rounded-tr-none border border-blue-100 bg-blue-100 text-slate-900'
                           : m.role === 'operator'
                             ? 'rounded-tl-none border border-amber-200 bg-amber-50 text-amber-950'
                             : 'rounded-tl-none bg-white text-slate-900'
@@ -293,21 +340,21 @@ function ChatContent() {
                       {m.role === 'operator' && (
                         <div className="mb-0.5 text-[9px] font-bold uppercase text-amber-800">Operations agent</div>
                       )}
-                      <p className="whitespace-pre-wrap">{m.text}</p>
+                      <p className="whitespace-pre-wrap break-words">{m.text}</p>
                       <div className="mt-1 text-right text-[9px] tabular-nums text-slate-500">
                         {new Date(m.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
                       </div>
                     </div>
                   </div>
                 ))}
-                {sending && (
+                {sendingId === activeId && (
                   <div role="status" className="mx-auto w-fit rounded-full bg-white/90 px-3 py-1 text-[10px] font-medium text-slate-600 shadow-xs">
                     Sending message…
                   </div>
                 )}
                 {activeCase.last_write_outcome?.status === 'confirmed' && (
                   <div className="mx-auto w-fit rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1 text-[10px] font-medium text-emerald-900 shadow-xs">
-                    Update confirmed: {activeCase.last_write_outcome.action} (sandbox)
+                    TMS confirmed · {ACTION_LABELS[activeCase.last_write_outcome.action] || 'Shipment update'}
                   </div>
                 )}
                 {activeCase.last_write_outcome?.status === 'uncertain' && (
@@ -339,13 +386,13 @@ function ChatContent() {
           </div>
 
           {activeCase && (
-            <div className="flex gap-1.5 overflow-x-auto border-t border-slate-200 bg-slate-50 px-3 py-2">
+            <div aria-label="Quick replies" className="chat-quick-replies flex shrink-0 gap-1.5 overflow-x-auto border-t border-slate-200 bg-slate-50 px-3 py-2 md:flex-wrap">
               {QUICK_REPLIES.map((chip) => (
                 <button
                   key={chip.label}
                   disabled={sending}
                   onClick={() => void sendMessage(chip.text)}
-                  className="shrink-0 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-800"
+                  className="shrink-0 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-800 focus-visible:outline-2 focus-visible:outline-blue-600"
                 >
                   {chip.label}
                 </button>
@@ -353,21 +400,22 @@ function ChatContent() {
             </div>
           )}
 
-          <div className="flex items-center gap-2 border-t border-slate-200 bg-[#f0f2f5] p-3">
+          <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 bg-white p-2.5">
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void sendMessage();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) void sendMessage();
               }}
               disabled={!activeCase || sending}
+              aria-label="Customer message"
               placeholder="Reply in English, Hinglish, हिन्दी or தமிழ்..."
-              className="flex-1 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs outline-none focus:border-emerald-600 disabled:opacity-50"
+              className="ops-field min-w-0 flex-1 disabled:opacity-50"
             />
             <button
               disabled={!activeCase || !input.trim() || sending}
               onClick={() => void sendMessage()}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-teal-600 text-white shadow-sm shadow-teal-600/20 hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:opacity-40"
+              className="ops-primary size-9 shrink-0"
               aria-label="Send message"
             >
               <Send className="h-4 w-4" />
@@ -375,7 +423,7 @@ function ChatContent() {
           </div>
         </section>
       </div>
-    </div>
+    </main>
   );
 }
 

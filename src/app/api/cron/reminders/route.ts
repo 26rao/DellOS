@@ -8,11 +8,14 @@ export const dynamic = 'force-dynamic';
 
 async function run(req: NextRequest) {
   const cfg = getAppConfig();
-  if (cfg.isVercelProd && !cfg.cronSecret) {
-    return NextResponse.json({ error: 'CRON_SECRET is required in production.' }, { status: 503 });
+  if (!cfg.cronSecret) {
+    return NextResponse.json({ error: 'CRON_SECRET is required.' }, { status: 503 });
   }
-  if (cfg.cronSecret && !isCronAuthorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  if (cfg.requireSharedRedis && !(cfg.upstashUrl && cfg.upstashToken)) {
+    return NextResponse.json({ error: 'Shared storage is unavailable.' }, { status: 503 });
   }
 
   const store = getStore();
@@ -24,7 +27,7 @@ async function run(req: NextRequest) {
     const summary = await processAllDueReminders(new Date());
     return NextResponse.json({ ok: true, skipped_overlap: false, ...summary, at: new Date().toISOString() });
   } finally {
-    await store.releaseLock('cron:reminders');
+    await store.releaseLock('cron:reminders', locked);
   }
 }
 

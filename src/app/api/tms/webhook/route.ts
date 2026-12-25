@@ -10,14 +10,15 @@ export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   const cfg = getAppConfig();
-  if (cfg.isVercelProd && !cfg.webhookSecret) {
-    return NextResponse.json({ error: 'WEBHOOK_SECRET is required in production.' }, { status: 503 });
+  if (!cfg.webhookSecret) {
+    return NextResponse.json({ error: 'WEBHOOK_SECRET is required.' }, { status: 503 });
   }
-  if (cfg.webhookSecret) {
-    const provided = req.headers.get('x-webhook-secret') || '';
-    if (!safeTokenEqual(provided, cfg.webhookSecret)) {
-      return NextResponse.json({ error: 'Invalid webhook secret.' }, { status: 401 });
-    }
+  const provided = req.headers.get('x-webhook-secret') || '';
+  if (!safeTokenEqual(provided, cfg.webhookSecret)) {
+    return NextResponse.json({ error: 'Invalid webhook secret.' }, { status: 401 });
+  }
+  if (cfg.requireSharedRedis && !(cfg.upstashUrl && cfg.upstashToken)) {
+    return NextResponse.json({ error: 'Shared storage is unavailable.' }, { status: 503 });
   }
 
   let body: { event?: string; data?: TmsNdrEvent; ndr?: TmsNdrEvent } & Partial<TmsNdrEvent>;
@@ -27,7 +28,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
   }
 
-  const ndr = (body.data || body.ndr || body) as TmsNdrEvent;
+  const ndr = (body?.data || body?.ndr || body) as TmsNdrEvent;
   if (!ndr?.ndr_id || !ndr?.awb) {
     return NextResponse.json({ error: 'Webhook payload missing ndr_id or awb.' }, { status: 400 });
   }
