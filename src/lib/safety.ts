@@ -2,14 +2,19 @@ import type { ConversationCase, DeliverySlot, Language } from './types';
 
 /** Strip raw phone, ephemeral TMS key refs, and raw street address lines before returning cases over HTTP APIs. */
 export function sanitizeCase(c: ConversationCase) {
-  const { customer_phone_raw: _omitPhone, eval_tms_api_key_ref: _omitKey, demo_session_id: _omitSession, ...rest } = c;
+  const { customer_phone_raw: _omitPhone, eval_tms_api_key_ref: _omitKey, demo_session_id: _omitSession,
+    protected_address_data: _omitPrivate, address_data_unreadable: _omitUnreadable, ...rest } = c;
   void _omitPhone;
   void _omitKey;
   void _omitSession;
-  const addressParts = [c.address?.line1, c.address?.landmark, c.draft_address?.line1, c.draft_address?.landmark,
-    c.pending_action?.payload.line1, c.pending_action?.payload.landmark]
+  void _omitPrivate;
+  void _omitUnreadable;
+  const addressParts = [c.address?.line1, c.address?.landmark, c.address?.pincode, c.draft_address?.line1, c.draft_address?.landmark,
+    c.draft_address?.pincode, c.pending_action?.payload.line1, c.pending_action?.payload.landmark, c.pending_action?.payload.pincode]
     .filter((part): part is string => typeof part === 'string' && part.trim().length > 2);
   const orderId = /^(?:[A-Za-z0-9_]|-)+$/.test(c.awb) && c.awb !== c.customer_phone_raw?.replace(/\D/g, '') ? c.awb : undefined;
+  const addressHistory = c.reason_code === 'ADDRESS_ISSUE' || c.status === 'RESOLVED_ADDRESS' ||
+    c.pending_action?.type === 'address_update' || Boolean(c.draft_address);
   const maskText = (value: string | null | undefined, trustedOrderId?: string) => {
     if (!value) return value;
     let result = value;
@@ -18,37 +23,45 @@ export function sanitizeCase(c: ConversationCase) {
   };
   return {
     ...rest,
-    messages: rest.messages.map((m) => ({
-      ...m,
-      text: maskText(m.text, m.role === 'agent' ? orderId : undefined) ?? '',
-    })),
-    courier_remark: maskText(rest.courier_remark) ?? '',
+    messages: rest.messages.map((m) => {
+      if (m.role === 'agent' && m.meta?.private_address_safe === true) return { ...m };
+      const masked = maskText(m.text, m.role === 'agent' ? orderId : undefined) ?? '';
+      const protectedHistory = addressHistory && !c.protected_address_data && (m.role === 'customer' || m.role === 'operator')
+        && !/^(?:stop|yes(?:,?\s+correct)?|no)[!.\s]*$/i.test(m.text);
+      const privateText = m.meta?.type === 'private_address_input' || protectedHistory ||
+        /\[(?:ADDRESS|PINCODE)_REDACTED\]/.test(masked);
+      const text = privateText
+        ? m.meta?.type === 'opening'
+          ? 'Please share the address, nearby landmark, and pincode using the private address form.'
+          : m.role === 'customer'
+            ? 'Address details shared privately.'
+            : 'Address details are private.'
+        : masked;
+      return {
+        ...m, text,
+        ...(privateText && (m.role === 'customer' || m.role === 'operator')
+          ? { meta: { ...m.meta, type: 'private_address_input' } } : {}),
+      };
+    }),
+    courier_remark: '', // Free-form courier notes can contain arbitrary address text.
     handoff_summary: maskText(rest.handoff_summary),
     next_recommended_action: maskText(rest.next_recommended_action),
-    address: rest.address
-      ? {
-          ...rest.address,
-          line1: rest.address.line1 ? '[ADDRESS_REDACTED]' : rest.address.line1,
-          landmark: rest.address.landmark ? '[ADDRESS_REDACTED]' : rest.address.landmark,
-        }
-      : rest.address,
-    draft_address: rest.draft_address
-      ? {
-          ...rest.draft_address,
-          line1: rest.draft_address.line1 ? '[ADDRESS_REDACTED]' : rest.draft_address.line1,
-          landmark: rest.draft_address.landmark ? '[ADDRESS_REDACTED]' : rest.draft_address.landmark,
-        }
-      : rest.draft_address,
+    address: { city: rest.address?.city ?? '', line1: '', pincode: '' },
+    draft_address: null,
+    timeline: rest.timeline.map((event) => ({
+      ...event, detail: maskText(event.detail) ?? '', meta: undefined,
+    })),
+    last_write_outcome: rest.last_write_outcome
+      ? { ...rest.last_write_outcome, error: rest.last_write_outcome.action === 'address_update' && rest.last_write_outcome.error
+        ? 'Transport system did not confirm the address update.' : maskText(rest.last_write_outcome.error) ?? undefined }
+      : rest.last_write_outcome,
     pending_action:
       rest.pending_action?.type === 'address_update'
         ? {
-            ...rest.pending_action,
+            type: 'address_update' as const,
+            idempotency_key: '',
             summary_text: 'Confirm address correction',
-            payload: {
-              ...rest.pending_action.payload,
-              line1: rest.pending_action.payload.line1 ? '[ADDRESS_REDACTED]' : undefined,
-              landmark: rest.pending_action.payload.landmark ? '[ADDRESS_REDACTED]' : undefined,
-            },
+            payload: {},
           }
         : rest.pending_action,
   };

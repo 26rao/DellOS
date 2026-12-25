@@ -13,7 +13,7 @@ export async function GET(
   const { id } = await context.params;
   if (!await ownsDemoCase(req, id)) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
   const store = getStore();
-  const c = await store.getCase(id);
+  const c = await store.getCase(id, true);
   if (!c) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
   return NextResponse.json({ case: sanitizeCase(c) }, { headers: { 'Cache-Control': 'private, no-store' } });
 }

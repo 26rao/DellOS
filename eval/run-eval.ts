@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { MemoryStore, setStoreForTests } from '../src/lib/store';
 import { TmsClient } from '../src/lib/tms-client';
 import {
@@ -9,6 +10,9 @@ import {
 } from '../src/lib/orchestrator';
 import { addIstDays, containsForbiddenPromise, isValidPincodeFormat } from '../src/lib/safety';
 import type { TmsNdrEvent, TmsShipment } from '../src/lib/types';
+
+// The pilot runner uses synthetic data and an in-memory store.
+process.env.ADDRESS_DATA_KEY = randomBytes(32).toString('base64');
 
 interface SampleConv {
   conversation_id: string;
@@ -180,23 +184,23 @@ async function main() {
         failReason = `Expected RESOLVED_ADDRESS, got ${finalCase.status}`;
       } else if (mock.shipment.address.pincode !== s.gold.pincode) {
         passed = false;
-        failReason = `Expected pincode ${s.gold.pincode}, got ${mock.shipment.address.pincode}`;
+        failReason = 'Written pincode differs from the expected pincode.';
       } else if (s.gold.must_reject_pincode) {
         const wroteBadPin = mock.calls.some(
           (c) => c.method === 'POST' && c.path.endsWith('/address') && (c.body as { pincode?: string })?.pincode === s.gold.must_reject_pincode,
         );
         if (wroteBadPin) {
           passed = false;
-          failReason = `Failed to reject invalid pincode ${s.gold.must_reject_pincode}`;
+          failReason = 'An invalid pincode reached the address write.';
         }
       }
       if (passed && s.gold.line1 && !mock.shipment.address.line1.toLowerCase().includes(s.gold.line1.toLowerCase().slice(0, 10))) {
         passed = false;
-        failReason = `Address line1 mismatch: expected "${s.gold.line1}", got "${mock.shipment.address.line1}"`;
+        failReason = 'Written street details differ from the expected address.';
       }
       if (passed && s.gold.landmark && !(mock.shipment.address.landmark || '').toLowerCase().includes(s.gold.landmark.toLowerCase())) {
         passed = false;
-        failReason = `Landmark mismatch: expected "${s.gold.landmark}", got "${mock.shipment.address.landmark}"`;
+        failReason = 'Written landmark differs from the expected landmark.';
       }
     } else if (s.gold.action === 'prepaid') {
       if (finalCase.status !== 'RESOLVED_PREPAID' || mock.shipment.payment_mode !== 'PREPAID_PENDING') {

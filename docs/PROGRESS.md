@@ -2,6 +2,13 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Private address review
+
+- The case store protects street, landmark, pincode, drafts and original message text with a server-only AES-256-GCM key. Public operations responses use the case projection. Only the owning browser can request its pending proposal, using a non-cacheable response.
+- Local Chrome used two isolated browser contexts and disposable mock-TMS data. It verified owner disclosure, second-session read and edit denial, invalid and unserviceable pincodes, review at 390 px, and a stale confirmation rejected after an edit. Independent shipment read-back matched all four confirmed fields. The synthetic values were absent from the raw SQLite row, operations responses and server logs.
+- Focused regressions cover legacy row sealing, unavailable or wrong keys, preservation of ciphertext and STOP. Typecheck, 38 tests, the production build and the 300-case eval passed. The eval returned 285 passes, zero failures and 15 STOP-policy conflicts.
+- Production requires `ADDRESS_DATA_KEY` for browser and evaluator address corrections. Other routes remain available without it. See [key setup and legacy migration](../README.md#private-address-correction).
+
 ## Date, reminders and brand follow-up
 
 - Reproduced the earlier preview proposing December 25 after the customer requested `28-12-26`. The agent now recognizes Indian day-first, ISO and supported ordinal or relative dates, checks the IST booking window, and asks about conflicting or missing choices. Clock times can suggest a slot, and the confirmation makes clear that the slot gives no exact arrival time.

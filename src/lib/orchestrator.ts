@@ -4,6 +4,7 @@ import type {
   ConversationCase,
   PendingAction,
   TimelineEvent,
+  TmsAddress,
   TmsNdrEvent,
 } from './types';
 import { getAppConfig } from './config';
@@ -13,15 +14,18 @@ import {
   buildOpeningMessage,
   buildReminderMessage,
   decideAgentTurn,
+  extractAddressComponents,
   msgActionConfirmed,
   msgActionUncertain,
   msgAlreadyConfirmed,
   msgAlreadyScheduledSameSlot,
   msgRescheduleChangeHandoff,
+  msgReviewAddress,
   normalizeLanguage,
 } from './agent';
 import {
   enforceNoForbiddenPromises,
+  isStopRequest,
   isValidPincodeFormat,
   maskPhone,
   maskPiiInText,
@@ -29,6 +33,7 @@ import {
   validateReattemptDate,
   validateSlot,
 } from './safety';
+import { addressProtectionConfigured, addressReviewRevision, requireAddressProtection } from './address-protection';
 import { getReminderAction } from './reminder-policy';
 
 function newId(prefix: string): string {
@@ -176,7 +181,7 @@ async function startConversationUnlocked(
     awb: ndr.awb,
     brand: ndr.brand,
     reason_code: ndr.reason_code,
-    courier_remark: ndr.courier_remark || '',
+    courier_remark: addressProtectionConfigured() ? ndr.courier_remark || '' : '',
     attempt_no: ndr.attempt_no ?? 1,
     attempted_at: ndr.attempted_at || nowIso,
     payment_mode: ndr.payment_mode || 'COD',
@@ -184,7 +189,7 @@ async function startConversationUnlocked(
     customer_name: ndr.customer?.name || 'Customer',
     customer_phone_masked: maskPhone(ndr.customer?.phone),
     customer_phone_raw: ndr.customer?.phone,
-    address: ndr.address,
+    address: addressProtectionConfigured() ? ndr.address : { city: ndr.address?.city ?? '', line1: '', pincode: '' },
     items: ndr.items || [],
     language: effectiveLang,
     status: phoneBlocked ? 'OPTED_OUT' : 'AWAITING_CUSTOMER',
@@ -297,10 +302,24 @@ function caseLock(c: ConversationCase): string {
     : `case:${c.conversation_id}`;
 }
 
+type CustomerTurnOptions = {
+  tmsClientOverride?: TmsClient;
+  now?: Date;
+  evalOnly?: boolean;
+  addressInput?: Required<TmsAddress>;
+  addressRevision?: string;
+};
+
+export class AddressReviewChangedError extends Error {
+  constructor() {
+    super('The address proposal changed. Review the current details before confirming.');
+  }
+}
+
 export async function handleCustomerMessage(
   conversationId: string,
   rawText: string,
-  opts?: { tmsClientOverride?: TmsClient; now?: Date; evalOnly?: boolean },
+  opts?: CustomerTurnOptions,
 ): Promise<{ caseRecord: ConversationCase; messages: Array<{ text: string }> }> {
   const observed = await getStore().getCase(conversationId);
   if (!observed || (opts?.evalOnly && observed.source !== 'eval')) throw new Error('Conversation not found.');
@@ -312,7 +331,7 @@ async function handleCustomerMessageUnlocked(
   conversationId: string,
   rawText: string,
   observedActionKey: string | undefined,
-  opts?: { tmsClientOverride?: TmsClient; now?: Date },
+  opts?: CustomerTurnOptions,
 ): Promise<{ caseRecord: ConversationCase; messages: Array<{ text: string }> }> {
   const store = getStore();
   const now = opts?.now ?? new Date();
@@ -326,8 +345,17 @@ async function handleCustomerMessageUnlocked(
     return { caseRecord: c, messages: [] };
   }
 
-  // Record customer message
-  addMessage(c, 'customer', trimmed);
+  const stopped = isStopRequest(trimmed);
+  if (opts?.addressRevision && !stopped && (c.pending_action?.type !== 'address_update' ||
+      opts.addressRevision !== addressReviewRevision(c.pending_action))) {
+    throw new AddressReviewChangedError();
+  }
+  const addressText = extractAddressComponents(trimmed);
+  const privateAddressTurn = !stopped && Boolean(opts?.addressInput || addressText.looksLikeAddress ||
+    c.reason_code === 'ADDRESS_ISSUE' || c.draft_address || c.pending_action?.type === 'address_update');
+  const storageAvailable = addressProtectionConfigured() && !c.address_data_unreadable;
+  const storedText = storageAvailable ? trimmed : privateAddressTurn ? 'Address details shared privately.' : maskPiiInText(trimmed);
+  addMessage(c, 'customer', storedText, privateAddressTurn ? { type: 'private_address_input' } : undefined);
   addTimeline(c, 'system', 'CUSTOMER_REPLIED', `Customer sent message (${c.language}).`, 'info');
   c.reminder_due_at = null; // Customer replied; cancel pending reminder
   c.handoff_due_at = null;
@@ -338,12 +366,18 @@ async function handleCustomerMessageUnlocked(
     c.opted_out = true;
     c.status = 'OPTED_OUT';
     c.pending_action = null;
+    c.draft_address = null;
     addTimeline(c, 'safety', 'MESSAGE_BLOCKED_AFTER_STOP', 'Customer already opted out — automation sent 0 messages.', 'warn');
     await store.saveCase(c);
     return { caseRecord: c, messages: [] };
   }
 
   // If human takeover is active: pause automation completely (except STOP opt-out for legal compliance!).
+  if (c.human_takeover && !stopped) {
+    addTimeline(c, 'operator', 'AUTOMATION_PAUSED', 'Customer message logged for human operator; bot reply suppressed.', 'info');
+    await store.saveCase(c);
+    return { caseRecord: c, messages: [] };
+  }
   const brandCfg = await store.getBrandConfig(c.brand, c.demo_session_id);
   const tmsClient = await resolveTmsClientForCase(c, opts?.tmsClientOverride);
 
@@ -352,12 +386,14 @@ async function handleCustomerMessageUnlocked(
     c,
     brandConfig: brandCfg,
     now,
+    addressInput: opts?.addressInput,
+    preserveLanguage: Boolean(opts?.addressInput || opts?.addressRevision),
+    requireAddressStorage: () => requireAddressProtection(c),
     checkPincode: async (pincode) => {
       if (!isValidPincodeFormat(pincode)) return { valid: false, serviceable: false };
       if (!tmsClient) {
-        // Without a live TMS client, validate format only and warn on timeline.
-        addTimeline(c, 'safety', 'PINCODE_CHECK_LOCAL_ONLY', `No TMS key configured; validated format only for ${pincode}.`, 'warn');
-        return { valid: true, serviceable: true };
+        addTimeline(c, 'safety', 'PINCODE_CHECK_LOCAL_ONLY', 'Transport system access is unavailable. Serviceability was not verified.', 'warn');
+        return { valid: true, serviceable: false, unavailable: true };
       }
       try {
         const res = await tmsClient.checkPincode(pincode);
@@ -365,19 +401,19 @@ async function handleCustomerMessageUnlocked(
           c,
           'tms',
           'PINCODE_CHECKED',
-          `Pincode ${pincode}: valid=${res.valid}, serviceable=${res.serviceable}`,
+          `Pincode check: valid=${res.valid}, serviceable=${res.serviceable}`,
           res.serviceable ? 'ok' : 'warn',
         );
         return { valid: res.valid, serviceable: res.serviceable };
-      } catch (err) {
+      } catch {
         addTimeline(
           c,
           'tms',
           'PINCODE_CHECK_FAILED',
-          `Could not verify pincode ${pincode}: ${err instanceof Error ? err.message : String(err)}`,
+          'Could not verify pincode serviceability.',
           'error',
         );
-        return { valid: true, serviceable: false };
+        return { valid: true, serviceable: false, unavailable: true };
       }
     },
   });
@@ -388,6 +424,7 @@ async function handleCustomerMessageUnlocked(
     c.opted_out = true;
     c.status = 'OPTED_OUT';
     c.pending_action = null;
+    c.draft_address = null;
     c.reminder_due_at = null;
     c.handoff_due_at = null;
     c.resolved_at = c.resolved_at || now.toISOString();
@@ -419,13 +456,6 @@ async function handleCustomerMessageUnlocked(
 
     addTimeline(c, 'safety', 'STOP_NO_REPLY_POLICY', 'Sent zero outbound messages after STOP.', 'info');
 
-    await store.saveCase(c);
-    return { caseRecord: c, messages: [] };
-  }
-
-  // Pause automation when human operator has taken over.
-  if (c.human_takeover) {
-    addTimeline(c, 'operator', 'AUTOMATION_PAUSED', 'Customer message logged for human operator; bot reply suppressed.', 'info');
     await store.saveCase(c);
     return { caseRecord: c, messages: [] };
   }
@@ -465,6 +495,7 @@ async function handleCustomerMessageUnlocked(
     addTimeline(c, 'agent', 'OFF_TOPIC_REDIRECT', 'Steered off-topic query back to delivery.', 'info');
     replies.push({ text: decision.reply });
   } else if (decision.kind === 'propose_action') {
+    if (decision.pending.type === 'address_update') decision.pending.address_review_id = crypto.randomUUID();
     c.pending_action = decision.pending;
     if (decision.draftAddress !== undefined) c.draft_address = decision.draftAddress;
     c.status = 'AWAITING_CONFIRMATION';
@@ -472,7 +503,8 @@ async function handleCustomerMessageUnlocked(
       ? 'Address correction'
       : decision.pending.summary_text || decision.pending.type;
     c.next_recommended_action = `Awaiting customer confirmation: ${summary}`;
-    addMessage(c, 'agent', decision.reply, { type: 'confirmation_prompt', action: decision.pending.type });
+    addMessage(c, 'agent', decision.reply, { type: 'confirmation_prompt', action: decision.pending.type,
+      private_address_safe: Boolean(c.demo_session_id && decision.pending.type === 'address_update') });
     addTimeline(c, 'agent', 'CONFIRMATION_REQUESTED', summary, 'info');
     replies.push({ text: decision.reply });
   } else if (decision.kind === 'ask_followup') {
@@ -596,11 +628,18 @@ async function handleCustomerMessageUnlocked(
     replies.push({ text });
   } else if (decision.kind === 'confirm_action') {
     const action = decision.pending;
+    if (action.type === 'address_update' && c.demo_session_id && !opts?.addressRevision) {
+      const text = msgReviewAddress(c.language);
+      addMessage(c, 'agent', text, { type: 'confirmation_prompt', action: action.type, private_address_safe: true });
+      await store.saveCase(c);
+      return { caseRecord: c, messages: [{ text }] };
+    }
     if (observedActionKey !== action.idempotency_key) {
       addTimeline(c, 'safety', 'STALE_CONFIRMATION_HELD', 'The proposal changed while confirmation was in flight. Asked again.', 'warn');
       const prompt = c.messages.findLast((m) => m.meta?.type === 'confirmation_prompt');
       if (prompt) {
-        addMessage(c, 'agent', prompt.text, { type: 'confirmation_prompt', action: action.type });
+        addMessage(c, 'agent', prompt.text, { type: 'confirmation_prompt', action: action.type,
+          private_address_safe: Boolean(prompt.meta?.private_address_safe) });
         replies.push({ text: prompt.text });
       }
       await store.saveCase(c);
@@ -611,6 +650,7 @@ async function handleCustomerMessageUnlocked(
     // Hard server-side validation right before ANY TMS write-back!
     const validationErr = await validateBeforeWrite(action, tmsClient, now);
     if (validationErr) {
+      if (action.type === 'address_update') c.draft_address = action.payload;
       c.status = 'AWAITING_CUSTOMER';
       addMessage(c, 'agent', validationErr, { type: 'validation_error' });
       addTimeline(c, 'safety', 'WRITE_BLOCKED_VALIDATION', validationErr, 'warn');
@@ -670,7 +710,9 @@ async function handleCustomerMessageUnlocked(
         c.tms_status = writeRes.shipment?.status || c.tms_status;
         if (writeRes.shipment?.next_attempt) c.tms_next_attempt = writeRes.shipment.next_attempt;
         if (writeRes.shipment?.payment_link) c.tms_payment_link = writeRes.shipment.payment_link;
-        if (action.type === 'address_update' && writeRes.shipment?.address) c.address = writeRes.shipment.address;
+        if (action.type === 'address_update') c.address = writeRes.shipment?.address ?? {
+          line1: action.payload.line1!, landmark: action.payload.landmark!, city: action.payload.city!, pincode: action.payload.pincode!,
+        };
         if (action.type === 'prepaid') c.payment_mode = writeRes.shipment?.payment_mode || 'PREPAID_PENDING';
 
         c.status =
@@ -701,10 +743,12 @@ async function handleCustomerMessageUnlocked(
             awb: c.awb,
             paymentLink: writeRes.shipment?.payment_link,
             reconciled: writeRes.reconciled,
+            privateAddress: Boolean(c.demo_session_id),
           }),
           c.language,
         );
-        addMessage(c, 'agent', text, { type: 'action_confirmed', action: action.type });
+        addMessage(c, 'agent', text, { type: 'action_confirmed', action: action.type,
+          private_address_safe: Boolean(c.demo_session_id && action.type === 'address_update') });
         replies.push({ text });
       } else if (writeRes.outcome === 'failed_definitive') {
         c.status = 'NEEDS_ATTENTION';
@@ -729,7 +773,7 @@ async function handleCustomerMessageUnlocked(
           c,
           'tms',
           'TMS_WRITE_UNCERTAIN',
-          `${action.type} outcome uncertain after ${writeRes.attempts} attempts: ${writeRes.error}`,
+          `${action.type} outcome uncertain after ${writeRes.attempts} attempts.`,
           'error',
         );
         const text = enforceNoForbiddenPromises(msgActionUncertain(c.language, c.awb), c.language);
@@ -758,17 +802,14 @@ async function validateBeforeWrite(
   }
   if (action.type === 'address_update') {
     const p = action.payload;
-    if (!p.line1 || !p.landmark || !p.pincode) return 'Missing house number, landmark, or pincode.';
-    if (!isValidPincodeFormat(p.pincode)) return `Invalid pincode format: ${p.pincode}.`;
-    if (tmsClient) {
-      try {
-        const check = await tmsClient.checkPincode(p.pincode);
-        if (!check.valid || !check.serviceable) {
-          return `Pincode ${p.pincode} is not serviceable.`;
-        }
-      } catch {
-        // Let TMS address write enforce it if check endpoint temporarily fails.
-      }
+    if (!p.line1 || !p.landmark || !p.city || !p.pincode) return 'Please complete the required address fields.';
+    if (!isValidPincodeFormat(p.pincode)) return 'Enter a valid six-digit pincode.';
+    if (!tmsClient) return 'The transport system is unavailable. The address was not changed.';
+    try {
+      const check = await tmsClient.checkPincode(p.pincode);
+      if (!check.valid || !check.serviceable) return 'This pincode is not serviceable. The address was not changed.';
+    } catch {
+      return 'The transport system could not verify serviceability. The address was not changed.';
     }
   }
   return null;
@@ -810,7 +851,7 @@ function recordWriteOutcome(c: ConversationCase, action: string, res: TmsWriteRe
     status: res.outcome,
     idempotency_key: res.idempotency_key,
     reconciled: res.reconciled,
-    error: res.error,
+    error: action === 'address_update' && res.error ? 'Transport system did not confirm the address update.' : res.error,
     attempts: res.attempts,
     at: new Date().toISOString(),
   };
@@ -970,7 +1011,10 @@ async function sendOperatorMessageUnlocked(conversationId: string, text: string,
   }
   const clean = enforceNoForbiddenPromises(text.trim(), c.language);
   const blockedPromise = clean !== text.trim();
-  addMessage(c, 'operator', clean, { operator: operatorName, promise_filtered: blockedPromise });
+  const privateAddressTurn = c.reason_code === 'ADDRESS_ISSUE' || c.pending_action?.type === 'address_update' ||
+    extractAddressComponents(clean).looksLikeAddress;
+  addMessage(c, 'operator', addressProtectionConfigured() && !c.address_data_unreadable ? clean : maskPiiInText(clean),
+    { operator: operatorName, promise_filtered: blockedPromise, ...(privateAddressTurn ? { type: 'private_address_input' } : {}) });
   addTimeline(
     c,
     'operator',

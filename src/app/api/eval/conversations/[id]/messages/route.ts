@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAppConfig } from '@/lib/config';
 import { CaseBusyError, handleCustomerMessage } from '@/lib/orchestrator';
 import { safeLog } from '@/lib/safety';
+import { AddressDataUnavailableError } from '@/lib/address-protection';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,11 +33,13 @@ export async function POST(
     // Exact contract: {"messages": [{"text": "..."}]}
     return NextResponse.json({
       messages: res.messages.map((m) => ({ text: m.text })),
-    });
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    const status = /not found/i.test(msg) ? 404 : err instanceof CaseBusyError ? 503 : 500;
+    const missingAddressKey = err instanceof AddressDataUnavailableError;
+    const status = /not found/i.test(msg) ? 404 : err instanceof CaseBusyError || missingAddressKey ? 503 : 500;
     safeLog('error', 'eval.message_failed', { status });
-    return NextResponse.json({ error: status === 404 ? 'Conversation not found.' : 'Could not process evaluator message.' }, { status });
+    return NextResponse.json({ error: status === 404 ? 'Conversation not found.' : missingAddressKey
+      ? 'Private address storage is unavailable.' : 'Could not process evaluator message.' }, { status });
   }
 }

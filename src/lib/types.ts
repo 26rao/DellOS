@@ -39,6 +39,8 @@ export interface TmsAddress {
   pincode: string;
 }
 
+export type AddressReview = { revision: string; address: Required<TmsAddress> };
+
 export interface TmsItem {
   sku: string;
   name: string;
@@ -106,6 +108,7 @@ export interface PendingAction {
     reason?: string;
   };
   idempotency_key: string;
+  address_review_id?: string;
   summary_text?: string;
 }
 
@@ -150,6 +153,8 @@ export interface ConversationCase {
   pending_action: PendingAction | null;
   draft_reattempt_date?: string | null;
   draft_address: Partial<{ line1: string; landmark: string; city: string; pincode: string }> | null;
+  protected_address_data?: string;
+  address_data_unreadable?: boolean;
   last_write_outcome?: {
     action: string;
     status: WriteOutcomeStatus;

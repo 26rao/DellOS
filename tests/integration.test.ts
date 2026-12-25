@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { NextRequest } from 'next/server';
 import { MemoryStore, setStoreForTests } from '../src/lib/store';
 import { TmsClient, makeIdempotencyKey } from '../src/lib/tms-client';
 import {
@@ -14,6 +16,10 @@ import {
 import { safeTokenEqual } from '../src/lib/auth';
 import { computeIssueBreakdown, computeRecoveryCounts, matchesRecoveryStage } from '../src/lib/stages';
 import { getCaseQueue, type QueueFilters } from '../src/lib/work-queue';
+import { getDemoSession } from '../src/lib/demo-session';
+import { AddressDataUnavailableError, decodeCase, encodeCase } from '../src/lib/address-protection';
+import { GET as getAddressReview } from '../src/app/api/cases/[id]/address-review/route';
+import { GET as getOpsCase } from '../src/app/api/cases/[id]/route';
 import {
   containsForbiddenPromise,
   isStopRequest,
@@ -23,6 +29,8 @@ import {
 } from '../src/lib/safety';
 import { computeMetrics } from '../src/lib/metrics';
 import type { ChatMessage, TmsNdrEvent, TmsShipment, CaseStatus } from '../src/lib/types';
+
+process.env.ADDRESS_DATA_KEY = randomBytes(32).toString('base64');
 
 function makeNdr(overrides: Partial<TmsNdrEvent> = {}): TmsNdrEvent {
   return {
@@ -500,7 +508,106 @@ test('sanitizeCase strips raw phone, key ref, and street address lines', async (
   assert.doesNotMatch(json, /99 Private Lane/);
   assert.doesNotMatch(json, /Old Well/);
   assert.doesNotMatch(json, /super-secret-tms-key/);
+  assert.doesNotMatch(json, /560038/);
   assert.equal(safe.address.city, 'Bengaluru');
+  const migrated = encodeCase(caseRecord);
+  assert.doesNotMatch(JSON.stringify(migrated), /42 Secret Villa|Near Hidden Gate|99 Private Lane|Old Well|560038/);
+  assert.deepEqual(decodeCase(migrated).address, caseRecord.address);
+  assert.deepEqual(decodeCase(migrated).draft_address, caseRecord.draft_address);
+});
+
+test('Private address review is owner-only and non-cacheable, and only the reviewed revision can be written', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const request = (sameOwner: boolean, headers: Record<string, string> = {}) =>
+    new NextRequest('https://sandbox.example.test/', { headers: {
+      ...headers, cookie: `dellos_demo_session=${(sameOwner ? 'a' : 'b').repeat(48)}`,
+    } });
+  const c = (await startConversationFromNdr(makeNdr({ reason_code: 'ADDRESS_ISSUE' }), {
+    source: 'demo', demoSessionId: getDemoSession(request(true)),
+  })).caseRecord;
+  const context = { params: Promise.resolve({ id: c.conversation_id }) };
+  const writes: unknown[] = [];
+  let blockPin = false;
+  const client = new TmsClient({
+    apiKey: 'synthetic-address-test', sharedRateLimiter: null, disableWaitForTests: true,
+    fetchImpl: async (url, init) => {
+      if (String(url).includes('/pincodes/')) return Response.json({ valid: true, serviceable: !blockPin });
+      if (String(url).endsWith('/opt-out')) return Response.json({ opted_out: true });
+      if (init?.method === 'POST') writes.push(JSON.parse(String(init.body)));
+      return Response.json({ status: 'ADDRESS_UPDATED', address: writes.at(-1) });
+    },
+  });
+  const send = (text: string, addressRevision?: string) => handleCustomerMessage(c.conversation_id, text, {
+    tmsClientOverride: client, addressRevision,
+  });
+  const first = { line1: '17 Cedar Test House', landmark: 'Stone Marker', city: 'Bengaluru', pincode: '560038' };
+  const second = { ...first, line1: '32 Birch Test House', landmark: 'North Marker', pincode: '560039' };
+  const submit = (addressInput: typeof first) => handleCustomerMessage(c.conversation_id, 'Address details submitted privately.', {
+    tmsClientOverride: client, addressInput,
+  });
+  await submit({ ...first, pincode: '12345' });
+  assert.equal((await store.getCase(c.conversation_id))?.pending_action, null);
+  blockPin = true;
+  await submit(first);
+  assert.equal((await store.getCase(c.conversation_id))?.pending_action, null);
+  assert.equal(writes.length, 0);
+  blockPin = false;
+  await submit(first);
+  assert.equal((await getAddressReview(request(false), context)).status, 404);
+  assert.equal((await getAddressReview(request(true, { 'sec-fetch-site': 'cross-site' }), context)).status, 404);
+  const firstResponse = await getAddressReview(request(true), context);
+  assert.match(firstResponse.headers.get('cache-control') ?? '', /private, no-store/);
+  const { review: oldReview } = await firstResponse.json();
+  assert.deepEqual(oldReview.address, first);
+  const persisted = (await store.getCase(c.conversation_id, true))!;
+  assert.match(persisted.protected_address_data!, /^v1\./);
+  const publicJson = await (await getOpsCase(request(true), context)).text();
+  for (const value of [first.line1, first.landmark, first.pincode]) {
+    assert.ok(!JSON.stringify(persisted).includes(value));
+    assert.ok(!publicJson.includes(value));
+  }
+  const tampered = { ...persisted, conversation_id: 'conv_other_row' };
+  assert.equal(decodeCase(tampered).address_data_unreadable, true);
+
+  await submit(second);
+  await assert.rejects(send('Yes, correct.', oldReview.revision), /proposal changed/i);
+  await send('Yes, correct.');
+  assert.equal(writes.length, 0);
+  const { review } = await (await getAddressReview(request(true), context)).json();
+  assert.deepEqual(review.address, second);
+
+  const expectedKey = process.env.ADDRESS_DATA_KEY!;
+  const ciphertext = (await store.getCase(c.conversation_id, true))?.protected_address_data;
+  process.env.ADDRESS_DATA_KEY = randomBytes(32).toString('base64');
+  try {
+    assert.equal((await getAddressReview(request(true), context)).status, 503);
+    await assert.rejects(send('Yes, correct.', review.revision), AddressDataUnavailableError);
+    assert.equal((await store.getCase(c.conversation_id, true))?.protected_address_data, ciphertext);
+    assert.equal(writes.length, 0);
+  } finally {
+    process.env.ADDRESS_DATA_KEY = expectedKey;
+  }
+  await send('Yes, correct.', review.revision);
+  assert.deepEqual(writes, [second]);
+  assert.equal((await store.getCase(c.conversation_id))?.status, 'RESOLVED_ADDRESS');
+  assert.deepEqual(await (await getAddressReview(request(true), context)).json(), { review: null });
+
+  await submit(first);
+  const beforeStop = (await store.getCase(c.conversation_id, true))?.protected_address_data;
+  delete process.env.ADDRESS_DATA_KEY;
+  try {
+    assert.equal((await getAddressReview(request(true), context)).status, 503);
+    assert.deepEqual((await send('STOP')).messages, []);
+    assert.equal((await store.getCase(c.conversation_id, true))?.protected_address_data, beforeStop);
+  } finally {
+    process.env.ADDRESS_DATA_KEY = expectedKey;
+  }
+  const stopped = (await store.getCase(c.conversation_id))!;
+  assert.equal(stopped.status, 'OPTED_OUT');
+  assert.equal(stopped.pending_action, null);
+  assert.equal(stopped.address.line1, second.line1);
+  assert.deepEqual(writes, [second]);
 });
 
 test('Unclear customer text stays local even when a provider variable exists', async () => {

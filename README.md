@@ -34,6 +34,16 @@ Set `ENABLE_EVAL_HOOKS=true` for judges. The application default is disabled and
 
 The second hook finishes the applicable mock-TMS action before responding. STOP returns `{"messages":[]}`. The standalone tool-name contract was unavailable during this audit. These HTTP methods, paths, fields and the existing TMS action methods were retained.
 
+## Private address correction
+
+Set `ADDRESS_DATA_KEY` in the server environment before using address correction. Use a dedicated 32-byte random value in standard base64, including its final `=`. Keep it in the hosting secret configuration and in your password manager. Use the same key across instances of an environment. For local use, set it in your ignored `.env.local`. In Vercel, add it under **Project Settings → Environment Variables** for **Production**, then deploy with that configuration. Check `/api/health` for `address_protection_configured: true`.
+
+Use **Update address** or enter a correction in the simulated customer chat, then open **Review address**. The review shows the proposed street, landmark, city and pincode only in the owning sandbox session. Confirm the displayed proposal or edit it and review again. The server checks serviceability again before the write. Use synthetic address details.
+
+New and subsequently saved cases use Node's AES-256-GCM when the key is configured. Existing plaintext rows migrate on their next successful case save. No bulk migration is run. Historical snapshots or backups may still contain data written by earlier releases. Protect them under your data retention policy. Keep a secure copy of the key. If data becomes unreadable, restore the matching key before retrying. Changing the key directly does not re-encrypt existing records. Coordinate a separate migration before rotating it.
+
+With the key absent, malformed or unable to open the case, the server blocks address review and address writes. Other workflows and STOP remain available. New cases created before key setup retain their city while the existing address stays in the mock TMS. The evaluator's existing conversation-ID contract still returns its address confirmation in the `messages` array for the evaluator caller. It requires the key for address cases and does not grant access to browser reviews.
+
 ## Checks and costs
 
 Run `npm run typecheck`, `npm test`, `npm run eval` and `npm run build`. The 300-case harness uses the supplied pilot conversations and the real orchestrator behind a mocked TMS fetch boundary.

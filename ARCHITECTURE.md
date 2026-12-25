@@ -8,7 +8,7 @@ DellOS is a Next.js App Router app. The console and web chat use browser-scoped 
 | Evaluator | `ENABLE_EVAL_HOOKS` gates both endpoints. Only evaluator conversation IDs work on its message endpoint. Existing browser endpoint fields remain available and no evaluator session cookie is needed. |
 | Machines | `CRON_SECRET` protects poll, reminder and server-key intake. `WEBHOOK_SECRET` protects webhook intake. Requests fail closed if required secrets are missing. |
 | Storage | Redis REST when configured, SQLite on a local shared filesystem, and in-memory fallback for single-process development. Legacy records stay stored and unscoped records are outside the public browser queue. |
-| Customer data | The browser workspace is sandbox-only. Case serializers omit raw phones and credential references and mask known street text. Simulated customer replies can confirm the customer’s own supplied address. The runtime has no external model prompt path. |
+| Customer data | The browser workspace is sandbox-only. The operations projection omits street, landmark, pincode, raw phones and credential references. The runtime has no external model prompt path. |
 
 In customer chat, the selected case ID controls the transcript, composer and retry notice. The view cancels obsolete reads and only accepts responses for the selected case. It keeps the newest snapshot when a read and write complete out of order. A completed write can still update the case list while another case is open.
 
@@ -17,6 +17,10 @@ The operations client ranks the browser-scoped case list before paging it and se
 Public create provisions a separate TMS tenant and persists the brand returned by the mock. The documented create payload has reason, language and customer name, and the mock currently defaults to Wakefit. Imported events use their TMS brand and the associated session-scoped policy.
 
 ## Conversation and write-back
+
+When `ADDRESS_DATA_KEY` is configured, the case store saves the address, drafts, proposed corrections, courier remark and original message text in a versioned AES-256-GCM envelope. Each save uses a fresh nonce and authenticates the case ID and session ID as associated data. Queue and operations reads use the projection. The owner-only address review reads the current proposal on request and sends it with `Cache-Control: private, no-store`. It never returns the prior shipment address or historical proposals.
+
+Browser confirmations carry the revision of the proposal the customer reviewed. The server compares it after acquiring the case lock and rechecks pincode serviceability before submitting the four fields to TMS. A replacement proposal receives a new revision. The evaluator retains its original text-only contract for server callers. If the key cannot open a protected case, the store preserves its ciphertext and address operations fail closed. Unrelated actions can still save the projection.
 
 The deterministic agent detects language and handles date, slot, pincode, refusal, cancellation and payment requests. A proposal carries a semantic action key, and the orchestrator compares the proposal seen at request entry to the one held under the lock. A stale confirmation replays the new proposal. Human takeover pauses replies and STOP is processed during takeover. Explicit refusals may lead to an RTO proposal requiring confirmation.
 

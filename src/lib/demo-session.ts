@@ -35,7 +35,7 @@ export function demoSession(req: NextRequest) {
 export async function ownsDemoCase(req: NextRequest, id: string): Promise<boolean> {
   const session = getDemoSession(req);
   if (!session || !/^conv_[a-f0-9]{12,32}$/.test(id)) return false;
-  const c = await getStore().getCase(id);
+  const c = await getStore().getCase(id, true);
   return c?.demo_session_id === session;
 }
 

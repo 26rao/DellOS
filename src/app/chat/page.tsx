@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowLeft, Info, MessageSquare, Plus, Send, WifiOff } from 'lucide-react';
 import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/components/case-status';
+import { CustomerAddressReview } from '@/components/customer-address-review';
 import type { ConversationCase, Language } from '@/lib/types';
 
 type SafeCase = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
@@ -381,6 +382,15 @@ function ChatContent() {
                       </button>
                     )}
                   </div>
+                )}
+                {!activeCase.opted_out && !activeCase.human_takeover && (
+                  <CustomerAddressReview key={activeCase.conversation_id} caseRecord={activeCase} disabled={sending}
+                    onRefresh={() => setRetryRead((current) => current + 1)}
+                    onUpdate={(next) => {
+                      acceptCase(next);
+                      if (selectedId.current === next.conversation_id) setNotice(null);
+                      void loadCases();
+                    }} />
                 )}
               </>
             )}

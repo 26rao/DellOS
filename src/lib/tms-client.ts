@@ -328,7 +328,7 @@ export class TmsClient {
           const wait = retryAfterMs ?? Math.min(8000, this.baseBackoffMs * 2 ** (attempt - 1));
           if (!this.disableWait) await this.noteRetryAfter(wait);
           lastErr = new TmsApiError(msg, 429, { code: errObj?.code || 'RATE_LIMITED', retryAfterMs: wait, body: parsed });
-          safeLog('warn', 'tms.http_429', { path, attempt, waitMs: wait, keyHash: this.keyHash });
+          safeLog('warn', 'tms.http_429', { path: path.replace(/^\/v1\/pincodes\/[^/]+$/, '/v1/pincodes/[REDACTED]'), attempt, waitMs: wait, keyHash: this.keyHash });
           if (attempt < maxAttempts) {
             if (!this.disableWait) await this.wait(wait);
             continue;
@@ -338,7 +338,7 @@ export class TmsClient {
 
         if (res.status >= 500) {
           lastErr = new TmsApiError(msg, res.status, { code: errObj?.code || 'SERVER_ERROR', body: parsed });
-          safeLog('warn', 'tms.http_5xx', { path, status: res.status, attempt, keyHash: this.keyHash });
+          safeLog('warn', 'tms.http_5xx', { path: path.replace(/^\/v1\/pincodes\/[^/]+$/, '/v1/pincodes/[REDACTED]'), status: res.status, attempt, keyHash: this.keyHash });
           if (attempt < maxAttempts) {
             const backoff = this.baseBackoffMs * 2 ** (attempt - 1) + Math.floor(Math.random() * 80);
             if (!this.disableWait) await this.wait(Math.min(5000, backoff));
@@ -454,6 +454,9 @@ export class TmsClient {
           idempotencyKey,
           singleAttempt: true, // reconcile via GET before every retry on uncertain write
         });
+        if (action === 'address' && !matchesExpected(data)) {
+          throw new Error('Transport system did not return the submitted address.');
+        }
         return {
           outcome: 'confirmed',
           shipment: data,
@@ -494,7 +497,7 @@ export class TmsClient {
             awb,
             action,
             attempt,
-            error: recErr instanceof Error ? recErr.message : String(recErr),
+            status: recErr instanceof TmsApiError ? recErr.status : undefined,
           });
         }
 
@@ -511,7 +514,7 @@ export class TmsClient {
       }
     }
 
-    safeLog('error', 'tms.write_uncertain', { awb, action, idempotencyKey, lastError, lastStatus });
+    safeLog('error', 'tms.write_uncertain', { awb, action, idempotencyKey, lastStatus });
     return {
       outcome: 'uncertain',
       attempts: maxAttempts,
@@ -552,7 +555,9 @@ export class TmsClient {
       payload,
       (s) =>
         s.address?.pincode === payload.pincode &&
-        s.address?.line1?.trim().toLowerCase() === payload.line1.trim().toLowerCase(),
+        s.address?.line1?.trim().toLowerCase() === payload.line1.trim().toLowerCase() &&
+        s.address?.landmark?.trim().toLowerCase() === payload.landmark.trim().toLowerCase() &&
+        s.address?.city?.trim().toLowerCase() === payload.city.trim().toLowerCase(),
       idempotencyKey,
     );
   }

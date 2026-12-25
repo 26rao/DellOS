@@ -5,6 +5,7 @@ import type {
   Language,
   PendingAction,
   ReasonCode,
+  TmsAddress,
 } from './types';
 import {
   enforceNoForbiddenPromises,
@@ -20,7 +21,10 @@ export interface AgentContext {
   c: ConversationCase;
   brandConfig: BrandConfig;
   now?: Date;
-  checkPincode?: (pincode: string) => Promise<{ valid: boolean; serviceable: boolean }>;
+  checkPincode?: (pincode: string) => Promise<{ valid: boolean; serviceable: boolean; unavailable?: boolean }>;
+  addressInput?: Required<TmsAddress>;
+  requireAddressStorage?: () => void;
+  preserveLanguage?: boolean;
 }
 
 export type AgentDecision =
@@ -299,7 +303,7 @@ function extractPincodeToken(text: string): string | null {
   return null;
 }
 
-function extractAddressComponents(text: string): {
+export function extractAddressComponents(text: string): {
   looksLikeAddress: boolean;
   line1?: string;
   landmark?: string;
@@ -392,7 +396,13 @@ function msgRedirect(lang: Language, brand: string, awb: string): string {
   return m[lang];
 }
 
-function msgInvalidPincode(lang: Language, pincode: string, notServiceable: boolean): string {
+function msgInvalidPincode(lang: Language, pincode: string, notServiceable: boolean, privateReview: boolean): string {
+  if (privateReview) return {
+    en: notServiceable ? 'This pincode is not serviceable. Try a different pincode.' : 'Enter a valid six-digit pincode.',
+    hinglish: notServiceable ? 'Is pincode par delivery nahi hoti. Doosra pincode dalein.' : 'Sahi chhe digit ka pincode dalein.',
+    hi: notServiceable ? 'इस पिनकोड पर डिलीवरी नहीं होती। दूसरा पिनकोड डालें।' : 'सही छह अंकों का पिनकोड डालें।',
+    ta: notServiceable ? 'இந்த பின்கோடுக்கு டெலிவரி கிடையாது. வேறு பின்கோடை முயற்சிக்கவும்.' : 'சரியான ஆறு இலக்க பின்கோடை உள்ளிடவும்.',
+  }[lang];
   const m: Record<Language, string> = {
     en: notServiceable
       ? `Sorry, we currently do not serve pincode ${pincode}. Please share a different serviceable 6-digit pincode, or let me know if you'd like to return the order.`
@@ -475,6 +485,15 @@ function msgConfirmReattempt(lang: Language, date: string, slot: DeliverySlot): 
     ta: `உறுதிப்படுத்தவும்: ${date} (${slotTa[slot]}) அன்று மறுமுயற்சி செய்யலாமா? உறுதிப்படுத்த "ஆம், சரி" என அனுப்பவும்.`,
   };
   return m[lang];
+}
+
+export function msgReviewAddress(lang: Language): string {
+  return {
+    en: 'Open Review address to check the street, landmark, and pincode before confirming.',
+    hinglish: 'Confirm karne se pehle Review address mein apna pata, landmark aur pincode check karein.',
+    hi: 'पुष्टि से पहले Review address में पता, लैंडमार्क और पिनकोड जाँचें।',
+    ta: 'உறுதிப்படுத்தும் முன் Review address பகுதியில் முகவரி, அடையாளம் மற்றும் பின்கோடை சரிபார்க்கவும்.',
+  }[lang];
 }
 
 function msgConfirmAddress(lang: Language, addr: { line1: string; landmark: string; city: string; pincode: string }): string {
@@ -598,7 +617,7 @@ export function msgRescheduleChangeHandoff(
 export function msgActionConfirmed(
   lang: Language,
   action: PendingAction,
-  opts: { awb: string; paymentLink?: string | null; reconciled?: boolean },
+  opts: { awb: string; paymentLink?: string | null; reconciled?: boolean; privateAddress?: boolean },
 ): string {
   if (action.type === 'reattempt') {
     const d = action.payload.date || '';
@@ -612,6 +631,12 @@ export function msgActionConfirmed(
     return m[lang];
   }
   if (action.type === 'address_update') {
+    if (opts.privateAddress) return {
+      en: 'Your delivery address was updated in the transport system.',
+      hinglish: 'Aapka delivery address transport system mein update ho gaya hai.',
+      hi: 'आपका डिलीवरी पता परिवहन प्रणाली में अपडेट हो गया है।',
+      ta: 'போக்குவரத்து அமைப்பில் உங்கள் டெலிவரி முகவரி புதுப்பிக்கப்பட்டது.',
+    }[lang];
     const p = action.payload;
     const m: Record<Language, string> = {
       en: `Done! Your delivery address for order ${opts.awb} has been updated (${p.line1}, near ${p.landmark}, ${p.pincode}).`,
@@ -666,7 +691,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
   const { c, brandConfig } = ctx;
   const now = ctx.now ?? new Date();
   const trimmed = text.trim();
-  const lang = detectLanguage(trimmed, c.language);
+  const lang = ctx.preserveLanguage ? c.language : detectLanguage(trimmed, c.language);
   c.language = lang;
 
   // 1. GLOBAL SAFETY: STOP / Opt-out ALWAYS takes highest precedence.
@@ -702,7 +727,8 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     const changedReattempt = pending.type === 'reattempt' &&
       (negatedSchedule || dateEx.invalidReason || (dateEx.date && dateEx.date !== pending.payload.date)
         || slotEx.issue || slotEx.clock || (slotEx.slot && slotEx.slot !== pending.payload.slot));
-    const changedAddress = pending.type === 'address_update' && extractAddressComponents(trimmed).looksLikeAddress;
+    const addressEdit = extractAddressComponents(trimmed);
+    const changedAddress = pending.type === 'address_update' && Boolean(ctx.addressInput || addressEdit.looksLikeAddress || addressEdit.pincode);
     const pivotMarker = /\b(?:but|actually|instead|rather|lekin)\b|लेकिन|बल्कि|ஆனால்/.test(trimmed.toLowerCase());
     const rejected = (pending.type === 'rto' && isNegatedCancel(trimmed))
       || (pending.type === 'prepaid' && isNegatedPrepaid(trimmed));
@@ -718,6 +744,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
           needsAttentionReason: `brand_policy_disallows_${c.pending_action.type}`,
         };
       }
+      if (pending.type === 'address_update') ctx.requireAddressStorage?.();
       return { kind: 'confirm_action', pending: c.pending_action };
     }
     const cancelRtoBackout = c.pending_action.type === 'rto' && isNegativeConfirmation(trimmed);
@@ -815,10 +842,12 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
   }
 
   // 8. Address update flow (including follow-up pincode correction).
-  const addrExtracted = extractAddressComponents(trimmed);
-  const isPincodeCorrectionFollowup = Boolean(c.draft_address && addrExtracted.pincode && !addrExtracted.looksLikeAddress);
+  const addrExtracted = ctx.addressInput ? { ...ctx.addressInput, looksLikeAddress: true } : extractAddressComponents(trimmed);
+  const previousAddress = c.draft_address ?? (c.pending_action?.type === 'address_update' ? c.pending_action.payload : null);
+  const isPincodeCorrectionFollowup = Boolean(previousAddress && addrExtracted.pincode && !addrExtracted.looksLikeAddress);
 
   if (addrExtracted.looksLikeAddress || isPincodeCorrectionFollowup) {
+    const privateReview = Boolean(c.demo_session_id);
     if (!brandConfig.allowed_actions.includes('address_update')) {
       return {
         kind: 'ask_followup',
@@ -828,34 +857,42 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       };
     }
 
-    const merged = {
-      line1: addrExtracted.line1 || c.draft_address?.line1,
-      landmark: addrExtracted.landmark || c.draft_address?.landmark,
-      city: c.draft_address?.city || c.address.city,
-      pincode: addrExtracted.pincode || c.draft_address?.pincode,
+    ctx.requireAddressStorage?.();
+    const merged = ctx.addressInput ?? {
+      line1: addrExtracted.line1 || previousAddress?.line1,
+      landmark: addrExtracted.landmark || previousAddress?.landmark,
+      city: previousAddress?.city || c.address.city,
+      pincode: addrExtracted.pincode || previousAddress?.pincode,
     };
 
     const missing: string[] = [];
     if (!merged.line1) missing.push('house/flat number & street');
     if (!merged.landmark) missing.push('nearby landmark');
     if (!merged.pincode) missing.push('6-digit pincode');
+    if (!merged.city) missing.push('city');
 
     if (merged.pincode) {
       if (!isValidPincodeFormat(merged.pincode)) {
         return {
           kind: 'ask_followup',
           clearPending: true,
-          reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, false), lang),
+          reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, false, privateReview), lang),
           draftAddress: { ...merged, pincode: undefined },
         };
       }
       if (ctx.checkPincode) {
         const res = await ctx.checkPincode(merged.pincode);
+        if (res.unavailable) return {
+          kind: 'ask_followup',
+          clearPending: true,
+          reply: 'The transport system could not verify serviceability. Please try the address again shortly.',
+          draftAddress: merged,
+        };
         if (!res.valid) {
           return {
             kind: 'ask_followup',
             clearPending: true,
-            reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, false), lang),
+            reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, false, privateReview), lang),
             draftAddress: { ...merged, pincode: undefined },
           };
         }
@@ -863,7 +900,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
           return {
             kind: 'ask_followup',
             clearPending: true,
-            reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, true), lang),
+            reply: enforceNoForbiddenPromises(msgInvalidPincode(lang, merged.pincode, true, privateReview), lang),
             draftAddress: { ...merged, pincode: undefined },
           };
         }
@@ -874,7 +911,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       return {
         kind: 'ask_followup',
         clearPending: true,
-        reply: enforceNoForbiddenPromises(msgAskMissingAddress(lang, missing), lang),
+        reply: enforceNoForbiddenPromises(privateReview ? 'Please complete the required fields in the private address form.' : msgAskMissingAddress(lang, missing), lang),
         draftAddress: merged,
       };
     }
@@ -889,11 +926,11 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       type: 'address_update',
       payload,
       idempotency_key: makeIdempotencyKey(c.awb, 'address', payload),
-      summary_text: `Update address → ${payload.line1}, ${payload.landmark}, ${payload.pincode}`,
+      summary_text: 'Review address correction',
     };
     return {
       kind: 'propose_action',
-      reply: enforceNoForbiddenPromises(msgConfirmAddress(lang, payload), lang),
+      reply: enforceNoForbiddenPromises(c.demo_session_id ? msgReviewAddress(lang) : msgConfirmAddress(lang, payload), lang),
       pending,
       draftAddress: null,
     };

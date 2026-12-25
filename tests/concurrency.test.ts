@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { handleCustomerMessage, startConversationFromNdr } from '../src/lib/orchestrator';
 import { getStore, setStoreForTests } from '../src/lib/store';
@@ -27,7 +27,7 @@ function worker(db: string) {
   });
   async function waitFor(field: keyof IPC) {
     for (let attempts = 0; attempts < 250; attempts++) {
-      const event = events.find((entry) => field in entry);
+      const event = events.find((entry) => entry.error || field in entry);
       if (event) {
         assert.ifError(event.error);
         return event;
@@ -42,8 +42,10 @@ function worker(db: string) {
 test('Separate processes serialize duplicate confirmations, intent pivots, and STOP versus a due reminder', { timeout: 25_000 }, async (t) => {
   const scratch = mkdtempSync(path.join(tmpdir(), 'dellos-workers-'));
   const localDbBefore = process.env.LOCAL_DB_PATH;
+  const previousAddressKey = process.env.ADDRESS_DATA_KEY;
   const db = path.join(scratch, 'concurrency.sqlite');
   process.env.LOCAL_DB_PATH = db;
+  process.env.ADDRESS_DATA_KEY = randomBytes(32).toString('base64');
   setStoreForTests(null);
   const store = getStore();
   const workers: ReturnType<typeof worker>[] = [];
@@ -54,6 +56,8 @@ test('Separate processes serialize duplicate confirmations, intent pivots, and S
     })));
     if (localDbBefore === undefined) delete process.env.LOCAL_DB_PATH;
     else process.env.LOCAL_DB_PATH = localDbBefore;
+    if (previousAddressKey === undefined) delete process.env.ADDRESS_DATA_KEY;
+    else process.env.ADDRESS_DATA_KEY = previousAddressKey;
     setStoreForTests(null);
     try { rmSync(scratch, { recursive: true }); } catch { /* Windows may hold the SQLite handle until Node exits. */ }
   });

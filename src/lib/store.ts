@@ -3,10 +3,11 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { BrandConfig, ConversationCase } from './types';
 import { getAppConfig, getDefaultBrandConfig } from './config';
+import { decodeCase, encodeCase } from './address-protection';
 
 export interface DataStore {
   readonly backend: 'upstash-redis' | 'local-sqlite' | 'local-memory';
-  getCase(conversationId: string): Promise<ConversationCase | null>;
+  getCase(conversationId: string, projectionOnly?: boolean): Promise<ConversationCase | null>;
   getCaseByNdrId(ndrId: string): Promise<ConversationCase | null>;
   getCaseByAwb(awb: string): Promise<ConversationCase | null>;
   saveCase(c: ConversationCase): Promise<void>;
@@ -76,9 +77,10 @@ class UpstashStore implements DataStore {
     return body.result;
   }
 
-  async getCase(id: string): Promise<ConversationCase | null> {
+  async getCase(id: string, projectionOnly = false): Promise<ConversationCase | null> {
     const raw = await this.cmd<string | null>(['GET', `dellos:case:${id}`]);
-    return raw ? (JSON.parse(raw) as ConversationCase) : null;
+    const c = raw ? JSON.parse(raw) as ConversationCase : null;
+    return c && !projectionOnly ? decodeCase(c) : c;
   }
 
   async getCaseByNdrId(ndrId: string): Promise<ConversationCase | null> {
@@ -105,7 +107,7 @@ class UpstashStore implements DataStore {
     `, 5,
     `dellos:case:${c.conversation_id}`, 'dellos:cases', c.demo_session_id ? `dellos:cases:${c.demo_session_id}` : 'dellos:cases',
     `dellos:idx:ndr:${ndrStorageId(c)}`, `dellos:idx:awb:${scopedKey(c.awb, c.demo_session_id)}`,
-    JSON.stringify(c), c.conversation_id]);
+    JSON.stringify(encodeCase(c)), c.conversation_id]);
   }
 
   async listCases(demoSessionId?: string): Promise<ConversationCase[]> {
@@ -260,9 +262,10 @@ class LocalSqliteStore implements DataStore {
     `);
   }
 
-  async getCase(id: string): Promise<ConversationCase | null> {
+  async getCase(id: string, projectionOnly = false): Promise<ConversationCase | null> {
     const row = this.db.prepare('SELECT data FROM cases WHERE conversation_id = ?').get(id);
-    return row ? (JSON.parse(String(row.data)) as ConversationCase) : null;
+    const c = row ? JSON.parse(String(row.data)) as ConversationCase : null;
+    return c && !projectionOnly ? decodeCase(c) : c;
   }
 
   async getCaseByNdrId(ndrId: string): Promise<ConversationCase | null> {
@@ -270,12 +273,12 @@ class LocalSqliteStore implements DataStore {
     const row = this.db.prepare(
       'SELECT data FROM cases WHERE ndr_id IN (?, ?) ORDER BY ndr_id = ? DESC LIMIT 1',
     ).get(indexed, ndrId, indexed);
-    return row ? (JSON.parse(String(row.data)) as ConversationCase) : null;
+    return row ? decodeCase(JSON.parse(String(row.data)) as ConversationCase) : null;
   }
 
   async getCaseByAwb(awb: string): Promise<ConversationCase | null> {
     const row = this.db.prepare('SELECT data FROM cases WHERE awb = ? ORDER BY updated_at DESC LIMIT 1').get(awb);
-    return row ? (JSON.parse(String(row.data)) as ConversationCase) : null;
+    return row ? decodeCase(JSON.parse(String(row.data)) as ConversationCase) : null;
   }
 
   async saveCase(c: ConversationCase): Promise<void> {
@@ -289,7 +292,7 @@ class LocalSqliteStore implements DataStore {
            updated_at = excluded.updated_at,
            data = excluded.data`,
       )
-      .run(c.conversation_id, ndrStorageId(c), scopedKey(c.awb, c.demo_session_id), c.updated_at, JSON.stringify(c));
+      .run(c.conversation_id, ndrStorageId(c), scopedKey(c.awb, c.demo_session_id), c.updated_at, JSON.stringify(encodeCase(c)));
   }
 
   async listCases(demoSessionId?: string): Promise<ConversationCase[]> {
@@ -408,9 +411,9 @@ export class MemoryStore implements DataStore {
   private optouts = new Set<string>();
   private events = new Set<string>();
 
-  async getCase(id: string) {
-    const c = this.cases.get(id);
-    return c ? structuredClone(c) : null;
+  async getCase(id: string, projectionOnly = false) {
+    const c = structuredClone(this.cases.get(id) ?? null);
+    return c && !projectionOnly ? decodeCase(c) : c;
   }
   async getCaseByNdrId(ndrId: string) {
     const id = this.ndrIdx.get(`intake:${ndrId}`) ?? this.ndrIdx.get(ndrId);
@@ -421,7 +424,7 @@ export class MemoryStore implements DataStore {
     return id ? this.getCase(id) : null;
   }
   async saveCase(c: ConversationCase) {
-    this.cases.set(c.conversation_id, structuredClone(c));
+    this.cases.set(c.conversation_id, structuredClone(encodeCase(c)));
     this.ndrIdx.set(ndrStorageId(c), c.conversation_id);
     this.awbIdx.set(scopedKey(c.awb, c.demo_session_id), c.conversation_id);
   }

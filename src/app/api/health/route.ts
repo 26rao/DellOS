@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getAppConfig } from '@/lib/config';
 import { getStore } from '@/lib/store';
+import { addressProtectionConfigured } from '@/lib/address-protection';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,6 +22,7 @@ export async function GET() {
       redis_rate_limiter: limiterMode,
       require_shared_redis: cfg.requireSharedRedis,
       eval_hooks_enabled: cfg.enableEvalHooks,
+      address_protection_configured: addressProtectionConfigured(),
       tms_poll_configured: Boolean(cfg.tmsApiKey),
       cron_secret_configured: Boolean(cfg.cronSecret),
       webhook_secret_configured: Boolean(cfg.webhookSecret),

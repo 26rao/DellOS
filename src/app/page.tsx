@@ -811,8 +811,7 @@ export default function DeliveryExceptionsPage() {
                   <DetailBox label="Delivery attempts" value={`${selected.attempt_no}`} />
                   <DetailBox label="Language" value={LANG_LABELS[selected.language] || selected.language} />
                   <DetailBox label="Masked phone" value={selected.customer_phone_masked} mono />
-                  <DetailBox label="City / pincode" value={`${selected.address?.city || '—'} / ${selected.address?.pincode || '—'}`} />
-                  <DetailBox label="Street address" value="Redacted" />
+                  <DetailBox label="City" value={selected.address?.city || '—'} />
                   <DetailBox label="Rule checks" value={deriveValidationSummary(selected).label} />
                   <DetailBox label="Resolution source" value={deriveResolutionSource(selected)} />
                   <DetailBox label="Created" value={fmtShortTime(selected.created_at)} />
