@@ -222,6 +222,7 @@ function ChatContent() {
         <aside aria-label="Sandbox conversations" className={`${showListOnMobile ? 'flex' : 'hidden'} ops-surface chat-panel min-w-0 flex-col gap-3 p-3 md:flex`}>
           <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-xs">
             <div className="font-semibold text-slate-800">Create test case (TMS sandbox)</div>
+            <p className="text-slate-600">New cases use the mock TMS default brand, Wakefit.</p>
             <select value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Test case issue" className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
               {Object.entries(REASON_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>{v}</option>

@@ -1,6 +1,15 @@
 # DellOS takeover verification
 
-Baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. The checked-out changes are local and the public deployment serves the earlier open sandbox version.
+The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
+
+## Date, reminders and brand follow-up
+
+- Reproduced the earlier preview proposing December 25 after the customer requested `28-12-26`. The agent now recognizes Indian day-first, ISO and supported ordinal or relative dates, checks the IST booking window, and asks about conflicting or missing choices. Clock times can suggest a slot, and the confirmation makes clear that the slot gives no exact arrival time.
+- Reproduced the numeric redaction collision with a synthetic order ID and adjacent ISO date. In generated case replies, the sanitizer treats the verified order ID as its own token. Customer free text retains full PII masking.
+- Resolved cases are ineligible for reminders. Removed the manual timing override so reminder and handoff requests follow the same due-time and case-lock rules as the scheduler. The UI states why an action is unavailable and shows the next due time in IST.
+- The [mock-TMS documentation](https://d2fx6o52qv8n2b.cloudfront.net/docs) lists reason, language and customer name for case creation. A normal disposable create and a create with an extra brand field both returned Wakefit. Imported records keep their TMS brand. The create screens explain the default.
+- The focused tests passed, followed by typecheck, all 37 tests and the production build. The 300 supplied cases again produced 285 passes, zero failures and 15 STOP-policy conflicts. The no-reply evaluation advances simulated time to the stored reminder and handoff deadlines.
+- Chrome verified the exact date and time conversations, confirmed write-back, Wakefit disclosure and the reminder controls in due, early, resolved, STOP, takeover and replied states. Disposable local HTTP tests verified no-login evaluator shapes and silent STOP, session isolation, protected cron polling and webhook replay, one reminder followed by handoff, and cancellation on reply or STOP. Hosted scheduler execution still needs live verification.
 
 ## Control-center review
 
@@ -50,6 +59,6 @@ The stricter client brief requires zero outbound messages after STOP. Fifteen ex
 
 ## Remaining verification
 
-- Review the local screenshots before authorizing a push. The [public deployment](https://dellos-ndr-rescue.vercel.app/) serves an earlier revision. Its health endpoint reported Redis reachable, evaluator hooks enabled, cron and webhook secrets configured, scheduler TMS key absent and runtime LLM configuration absent.
+- The last pre-release check of the [public deployment](https://dellos-ndr-rescue.vercel.app/) reported Redis reachable, evaluator hooks enabled, cron and webhook secrets configured, scheduler TMS key absent and runtime LLM configuration absent.
 - After release, repeat the two-session isolation and evaluator checks on the public URL. After dashboard scheduling, verify actual QStash delivery and the no-reply and STOP lifecycle. The sandbox does not provide proof of delivery.
 - Retain the standalone evaluator and submission requirements as open items until those materials are available. Results cover the supplied 300 examples and the specific independent tests above.

@@ -6,16 +6,20 @@ A multilingual delivery-exception console and simulated customer web chat for th
 
 Use Node 24 and npm. Install dependencies with `npm ci`, copy `.env.example` to `.env.local`, then run `npm run dev`. Leave the TMS key unset to try the normal public demo flow.
 
-1. Open [Operations Console](http://localhost:3000/) and select **Create test case**. The app provisions a disposable mock-TMS tenant.
+1. Open [Operations Console](http://localhost:3000/) and select **Create test case**. The app provisions a disposable mock-TMS tenant. The create endpoint assigns Wakefit. Import existing sandbox cases with **Sandbox tools → Poll TMS** to work with the brands returned on those records.
 2. Open a shipment from **Active** or **History**. The case workspace keeps the next step and TMS evidence above the Conversation, Activity timeline, and Shipment details views. On wide screens the queue stays visible alongside the workspace.
 3. Select **Customer chat** to try the simulated customer side in the same browser. Use **Take over** in the case workspace to pause automated replies.
 4. Start a private browser session to see a separate queue and brand settings. Browser access expires after 24 hours. The app retains existing stored records, including records imported by background jobs.
 
 Customer chat keeps the transcript and composer tied to the selected case, including when a previous request is still in flight. The chat opens at the latest message and uses the same status colors and labels as the operations console.
 
+Reattempt dates use Indian Standard Time and the client window of today through three days ahead, excluding Sundays. The agent accepts ISO dates, day-first dates such as `28-12-26` or `28/12/2026`, an ordinal that uniquely identifies a date in the window, and common relative phrases. Unclear choices need clarification. Clock times can suggest a broad slot and never guarantee a precise arrival time.
+
+**Send reminder** is available only when the first follow-up is due and the customer has yet to reply. After one reminder, the next eligible action is ops handoff at its due time. The case workspace shows the reason when an action is disabled. Replies, STOP, takeover and closed cases end or suspend this automation.
+
 Search, filters and sorting run across the full browser-scoped case list before it is divided into pages. Actionable cases lead the active queue even when it is sorted by recency. The **Latest TMS write** and **Final delivery** fields show separate evidence.
 
-The [existing public demo](https://dellos-ndr-rescue.vercel.app/) was reachable without login and passed a disposable evaluator reattempt. It reports the earlier open sandbox mode. The browser isolation described above is in the reviewed local build.
+The [public demo](https://dellos-ndr-rescue.vercel.app/) is intended for judge access without login. To check which revision is serving, open `/api/health`. The reviewed build reports `ops_auth_mode: session-scoped-sandbox`. An earlier public smoke test verified a disposable evaluator reattempt.
 
 The customer channel is a web simulation. Use sandbox data exclusively. The protected scheduler tenant and evaluator conversations are outside the browser queue. See the [discovery note](docs/discovery.md), [architecture](ARCHITECTURE.md) and [verification matrix](docs/PROGRESS.md).
 
@@ -34,7 +38,7 @@ The second hook finishes the applicable mock-TMS action before responding. STOP 
 
 Run `npm run typecheck`, `npm test`, `npm run eval` and `npm run build`. The 300-case harness uses the supplied pilot conversations and the real orchestrator behind a mocked TMS fetch boundary.
 
-The control-center review passed 35 tests. In the earlier release audit, separate production server processes verified one TMS booking under concurrent confirmation, and fresh mock-TMS records verified all five write-back flows. See the [verification matrix](docs/PROGRESS.md#earlier-release-review).
+In the earlier release audit, separate production server processes verified one TMS booking under concurrent confirmation, and fresh mock-TMS records verified all five write-back flows. See the [latest verification and earlier audit](docs/PROGRESS.md).
 
 | Supplied conversations | Result |
 |---|---:|

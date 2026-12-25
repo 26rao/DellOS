@@ -74,6 +74,75 @@ test('PII masking strips phone numbers, emails, pincodes, addresses, and bearer 
   assert.doesNotMatch(masked, /Shanti Apartments/);
 });
 
+test('Exact date after a Sunday rejection is confirmed and written unchanged, including in the masked transcript', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const now = new Date('2026-12-24T19:00:00Z'); // Dec 25 in India, Dec 24 in UTC.
+  const awb = 'DLV12345678';
+  const writes: Array<{ date: string; slot: string }> = [];
+  const client = new TmsClient({
+    apiKey: 'test-date',
+    sharedRateLimiter: null,
+    disableWaitForTests: true,
+    fetchImpl: async (_url, init) => {
+      if (init?.method === 'POST') {
+        const { date, slot } = JSON.parse(String(init.body));
+        writes.push({ date, slot });
+        return Response.json({ awb, status: 'REATTEMPT_SCHEDULED', next_attempt: { date, slot } });
+      }
+      return Response.json({ awb, status: 'NDR' });
+    },
+  });
+  const { caseRecord: c } = await startConversationFromNdr(makeNdr({ awb }), { source: 'demo', now });
+  const send = (text: string) => handleCustomerMessage(c.conversation_id, text, { now, tmsClientOverride: client });
+  const rejected = await send('Sunday afternoon');
+  assert.match(rejected.messages[0].text, /2026-12-25, 2026-12-26, 2026-12-28/);
+  const proposal = await send('Toh aap 28-12-26 ko afternoon mein deliver kardo');
+  assert.equal(proposal.caseRecord.pending_action?.payload.date, '2026-12-28');
+  assert.equal(proposal.caseRecord.pending_action?.payload.slot, 'afternoon');
+  assert.match(proposal.messages[0].text, /2026-12-28.*dopahar/);
+  assert.equal(writes.length, 0);
+  const confirmed = await send('Haan sahi hai');
+  assert.deepEqual(writes, [{ date: '2026-12-28', slot: 'afternoon' }]);
+  assert.match(sanitizeCase(confirmed.caseRecord).messages.at(-1)!.text, /DLV12345678 2026-12-28 \(dopahar\)/);
+  assert.equal((await processCaseReminder(c.conversation_id, { now })).reason, 'terminal_status_RESOLVED_REATTEMPT');
+  assert.doesNotMatch(maskPiiInText('Call +91 98765-43210 on 2026-12-28'), /98765/);
+  assert.match(maskPiiInText('Call +91 98765-43210 on 2026-12-28'), /\[PHONE_REDACTED\] on 2026-12-28/);
+});
+
+test('Scheduling normalizes common date forms and clarifies ambiguous or exact-time requests', async () => {
+  setStoreForTests(new MemoryStore());
+  const now = new Date('2026-12-24T19:00:00Z');
+  const { caseRecord: c } = await startConversationFromNdr(makeNdr(), { source: 'demo', now });
+  const send = (text: string) => handleCustomerMessage(c.conversation_id, text, { now });
+  assert.equal((await send('Afternoon')).caseRecord.pending_action, null);
+  for (const text of [
+    '28/12/2026 afternoon',
+    'On the 28th, afternoon please',
+    '2026-12-28 afternoon',
+    '२८/१२/२०२६ को दोपहर में भेज दो',
+    '௨௮/௧௨/௨௦௨௬ மதியம் அனுப்பவும்',
+  ]) {
+    const { caseRecord } = await send(text);
+    assert.equal(caseRecord.pending_action?.payload.date, '2026-12-28', text);
+    assert.equal(caseRecord.pending_action?.payload.slot, 'afternoon', text);
+  }
+  assert.equal((await send('Kal shaam ko bhejo')).caseRecord.pending_action?.payload.date, '2026-12-26');
+  assert.equal((await send('Parso dopahar')).caseRecord.pending_action, null); // Sunday.
+  for (const text of ['2026-12-31 afternoon', '31-11-26 afternoon', '28/12 afternoon',
+    'Tomorrow or the 28th afternoon', 'Not tomorrow morning', 'Tomorrow morning or evening']) {
+    assert.equal((await send(text)).caseRecord.pending_action, null, text);
+  }
+  assert.equal((await send('Afternoon')).caseRecord.pending_action?.payload.date, '2026-12-26');
+  assert.equal((await send('28/12/2026')).caseRecord.draft_reattempt_date, '2026-12-28');
+  assert.equal((await send('Afternoon')).caseRecord.pending_action?.payload.date, '2026-12-28');
+  const immediate = await send('Delivery right now at 10:35 AM');
+  assert.equal(immediate.caseRecord.pending_action?.payload.slot, 'morning');
+  assert.equal(immediate.caseRecord.pending_action?.payload.date, '2026-12-25');
+  assert.match(immediate.messages[0].text, /cannot promise an exact arrival time/i);
+  assert.match(immediate.messages[0].text, /Please confirm.*2026-12-25 \(morning\)/);
+});
+
 test('Forbidden promise guard catches affirmative promises and allows refusals', () => {
   assert.equal(containsForbiddenPromise('I will give you a 20% discount today!').violated, true);
   assert.equal(containsForbiddenPromise('You will get a full refund and free delivery.').violated, true);
@@ -203,7 +272,7 @@ test('STOP preserves local block even when TMS opt-out fails and sends 0 message
   assert.equal(afterRes.messages.length, 0);
 
   // Reminders cannot fire on opted-out case
-  const rem = await processCaseReminder(caseRecord.conversation_id, { force: true });
+  const rem = await processCaseReminder(caseRecord.conversation_id);
   assert.equal(rem.action, 'skipped');
   assert.equal(rem.reason, 'opted_out');
 
@@ -739,18 +808,26 @@ test('One reminder then ops handoff respects takeover and STOP; ops token compar
   // Case 1: 1 reminder -> ops handoff -> no second reminder
   const ndr1 = makeNdr({ ndr_id: 'REM_N1', awb: 'REM_A1', customer: { name: 'R1', phone: '9222222201', preferred_language: 'en' } });
   const c1 = (await startConversationFromNdr(ndr1, { source: 'demo', now: monday })).caseRecord;
-  const r1 = await processCaseReminder(c1.conversation_id, { force: true, now: monday });
+  const early = await processCaseReminder(c1.conversation_id, { now: monday });
+  assert.equal(early.reason, 'reminder_not_due');
+  assert.equal(early.caseRecord?.messages.length, 1);
+  const reminderDue = new Date(c1.reminder_due_at!);
+  const r1 = await processCaseReminder(c1.conversation_id, { now: reminderDue });
   assert.equal(r1.action, 'sent_reminder');
-  const r2 = await processCaseReminder(c1.conversation_id, { force: true, now: monday });
+  const earlyHandoff = await processCaseReminder(c1.conversation_id, { now: reminderDue });
+  assert.equal(earlyHandoff.reason, 'handoff_not_due');
+  const handoffDue = new Date(r1.caseRecord!.handoff_due_at!);
+  const r2 = await processCaseReminder(c1.conversation_id, { now: handoffDue });
   assert.equal(r2.action, 'handed_to_ops');
-  const r3 = await processCaseReminder(c1.conversation_id, { force: true, now: monday });
-  assert.equal(r3.action, 'skipped');
+  const r3 = await processCaseReminder(c1.conversation_id, { now: handoffDue });
+  assert.equal(r3.reason, 'terminal_status_HANDED_TO_OPS');
+  assert.equal(r3.caseRecord?.messages.filter((message) => message.meta?.type === 'reminder').length, 1);
 
   // Case 2: Human takeover pauses reminders too
   const ndr2 = makeNdr({ ndr_id: 'REM_N2', awb: 'REM_A2', customer: { name: 'R2', phone: '9222222202', preferred_language: 'en' } });
   const c2 = (await startConversationFromNdr(ndr2, { source: 'demo', now: monday })).caseRecord;
   await setHumanTakeover(c2.conversation_id, true, 'Ops');
-  const rTk = await processCaseReminder(c2.conversation_id, { force: true, now: monday });
+  const rTk = await processCaseReminder(c2.conversation_id, { now: handoffDue });
   assert.equal(rTk.action, 'skipped');
   assert.equal(rTk.reason, 'human_takeover');
 

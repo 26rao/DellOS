@@ -36,6 +36,7 @@ import { IssuesDonutCard, RecoveryFlowHero } from '@/components/RecoveryHero';
 import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/components/case-status';
 import { ExceptionQueue, nextCaseStep } from '@/components/exception-queue';
 import type { QueueFilters } from '@/lib/work-queue';
+import { getReminderAction } from '@/lib/reminder-policy';
 
 type SafeCase = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
 
@@ -224,6 +225,21 @@ function fmtClock(iso: string) {
   }
 }
 
+function reminderUnavailable(reason?: string, dueAt?: string): string {
+  if (reason === 'terminal_status_HANDED_TO_OPS') return 'This case was handed to ops.';
+  if (reason?.startsWith('terminal_status_')) return 'This case is closed. Reminders have ended.';
+  if (reason === 'opted_out') return 'Customer opted out. Reminders are blocked.';
+  if (reason === 'human_takeover') return 'Reminders are paused during human takeover.';
+  if (reason === 'customer_replied') return 'Customer replied. Follow-up timers were cancelled.';
+  if (!dueAt) return 'No automated follow-up is scheduled.';
+  const time = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+  }).format(new Date(dueAt));
+  return reason === 'handoff_not_due'
+    ? `Reminder already sent. Handoff is due ${time} IST.`
+    : `Reminder is due ${time} IST.`;
+}
+
 export default function DeliveryExceptionsPage() {
   const [allCases, setAllCases] = useState<SafeCase[]>([]);
   const [metrics, setMetrics] = useState<(OpsMetrics & { storage_backend?: string }) | null>(null);
@@ -384,6 +400,8 @@ export default function DeliveryExceptionsPage() {
   const tmsResult = selected ? getTmsStatusSummary(selected) : null;
   const customerConfirmation = selected ? deriveConfirmationLabel(selected) : null;
   const operatorText = selected ? operatorDrafts[selected.conversation_id] || '' : '';
+  const reminder = selected ? getReminderAction(selected, nowMs) : null;
+  const reminderNote = reminder?.action === 'skipped' ? reminderUnavailable(reminder.reason, reminder.dueAt) : null;
 
   const conversationLog = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -439,19 +457,19 @@ export default function DeliveryExceptionsPage() {
   };
 
   const handleReminder = async () => {
-    if (!selected) return;
+    if (!selected || getReminderAction(selected, Date.now()).action === 'skipped') return;
     setBusy(true);
     try {
       const res = await fetch(`/api/cases/${selected.conversation_id}/reminder`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ force: true }),
       });
-      const data = (await res.json()) as { action?: string; reason?: string; error?: string };
+      const data = (await res.json()) as { action?: string; reason?: string; error?: string; case?: SafeCase };
       if (!res.ok) throw new Error(data.error || 'Could not update the reminder.');
       if (data.action === 'sent_reminder') notify('ok', 'Reminder sent (1 of 1 allowed).');
       else if (data.action === 'handed_to_ops') notify('ok', 'Reminder limit reached — case handed to ops.');
-      else notify('err', 'A reminder is unavailable for this case.');
+      else notify('err', reminderUnavailable(data.reason, data.reason?.endsWith('_not_due')
+        ? (data.case?.reminder_sent ? data.case.handoff_due_at : data.case?.reminder_due_at) ?? undefined
+        : undefined));
       await fetchAll(false);
     } catch (error) {
       notify('err', error instanceof Error ? error.message : 'Could not update the reminder.');
@@ -587,10 +605,10 @@ export default function DeliveryExceptionsPage() {
                 </button>
               )}
               <button
-                disabled={busy || selected.opted_out || selected.tms_action_confirmed || selected.human_takeover || selected.messages.some((m) => m.role === 'customer')}
+                disabled={busy || reminder?.action === 'skipped'}
                 onClick={() => void handleReminder()}
+                aria-describedby={reminderNote ? 'case-reminder-note' : undefined}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
-                title="Sends at most 1 reminder, then hands off to ops"
               >
                 <Bell className="h-3.5 w-3.5" />
                 {selected.reminder_sent ? 'Hand off to ops' : 'Send reminder'}
@@ -601,6 +619,7 @@ export default function DeliveryExceptionsPage() {
               >
                 <ExternalLink className="h-3.5 w-3.5" /> Customer chat
               </Link>
+              {reminderNote && <p id="case-reminder-note" className="basis-full text-xs text-slate-600">{reminderNote}</p>}
             </div>
 
             <div className="case-evidence" key={`evidence-${selected.conversation_id}`}>
@@ -1228,7 +1247,7 @@ export default function DeliveryExceptionsPage() {
         <Modal title="Create test case (TMS sandbox)" onClose={() => setShowCreateTestModal(false)}>
           <div className="space-y-3 text-xs">
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
-              <strong>Test action:</strong> Creates a synthetic NDR in the live Dellivery TMS sandbox so you can test the chat and write-back flow.
+              The mock TMS creates new test cases under Wakefit. To try other brands, import existing cases from a sandbox tenant.
             </div>
             <label className="block">
               <span className="font-medium text-slate-700">Customer name</span>

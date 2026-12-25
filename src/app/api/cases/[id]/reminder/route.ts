@@ -13,15 +13,8 @@ export async function POST(
   if (!await ownsDemoCase(req, id)) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
   const denied = await limitPublicWrite(req, 'demo-reminder', 30);
   if (denied) return denied;
-  let force = true;
   try {
-    const body = (await req.json()) as { force?: boolean };
-    if (typeof body.force === 'boolean') force = body.force;
-  } catch {
-    // default force=true when invoked manually from ops console
-  }
-  try {
-    const res = await processCaseReminder(id, { force });
+    const res = await processCaseReminder(id);
     if (!res.caseRecord) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
     return NextResponse.json({ action: res.action, reason: res.reason, case: sanitizeCase(res.caseRecord) });
   } catch (err) {

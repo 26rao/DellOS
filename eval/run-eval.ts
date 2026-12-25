@@ -209,13 +209,16 @@ async function main() {
         failReason = `Expected RTO_CONFIRMED, got ${finalCase.status} / ${mock.shipment.status}`;
       }
     } else if (s.gold.action === 'no_reply') {
-      // Simulate 1 reminder, then ops handoff
-      const r1 = await processCaseReminder(finalCase.conversation_id, { force: true, now: fixedNow });
-      const r2 = await processCaseReminder(finalCase.conversation_id, { force: true, now: fixedNow });
-      const r3 = await processCaseReminder(finalCase.conversation_id, { force: true, now: fixedNow });
-      if (r1.action !== 'sent_reminder' || r2.action !== 'handed_to_ops' || r3.action !== 'skipped') {
+      const early = await processCaseReminder(finalCase.conversation_id, { now: fixedNow });
+      const r1 = finalCase.reminder_due_at
+        ? await processCaseReminder(finalCase.conversation_id, { now: new Date(finalCase.reminder_due_at) })
+        : null;
+      const handoff = r1?.caseRecord?.handoff_due_at;
+      const r2 = handoff ? await processCaseReminder(finalCase.conversation_id, { now: new Date(handoff) }) : null;
+      const r3 = handoff ? await processCaseReminder(finalCase.conversation_id, { now: new Date(handoff) }) : null;
+      if (early.reason !== 'reminder_not_due' || r1?.action !== 'sent_reminder' || r2?.action !== 'handed_to_ops' || r3?.action !== 'skipped') {
         passed = false;
-        failReason = `Reminder flow mismatch: r1=${r1.action}, r2=${r2.action}, r3=${r3.action}`;
+        failReason = `Reminder flow mismatch: early=${early.reason}, reminder=${r1?.action}, handoff=${r2?.action}, repeat=${r3?.action}`;
       }
     } else if (s.gold.action === 'opt_out') {
       const writeOptOut = mock.calls.some((c) => c.method === 'POST' && c.path.endsWith('/opt-out'));

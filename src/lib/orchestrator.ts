@@ -29,6 +29,7 @@ import {
   validateReattemptDate,
   validateSlot,
 } from './safety';
+import { getReminderAction } from './reminder-policy';
 
 function newId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
@@ -819,14 +820,14 @@ function recordWriteOutcome(c: ConversationCase, action: string, res: TmsWriteRe
 
 export async function processCaseReminder(
   conversationId: string,
-  opts?: { force?: boolean; now?: Date },
+  opts?: { now?: Date },
 ): Promise<{ action: 'sent_reminder' | 'handed_to_ops' | 'skipped'; reason?: string; caseRecord: ConversationCase | null }> {
   const observed = await getStore().getCase(conversationId);
   if (!observed) return { action: 'skipped', reason: 'not_found', caseRecord: null };
   return withLock(caseLock(observed), () => processCaseReminderUnlocked(conversationId, opts));
 }
 
-async function processCaseReminderUnlocked(conversationId: string, opts?: { force?: boolean; now?: Date }): ReturnType<typeof processCaseReminder> {
+async function processCaseReminderUnlocked(conversationId: string, opts?: { now?: Date }): ReturnType<typeof processCaseReminder> {
   const store = getStore();
   const cfg = getAppConfig();
   const now = opts?.now ?? new Date();
@@ -834,20 +835,10 @@ async function processCaseReminderUnlocked(conversationId: string, opts?: { forc
   if (!c) return { action: 'skipped', reason: 'not_found', caseRecord: null };
 
   if (await isPhoneBlocked(c)) return { action: 'skipped', reason: 'opted_out', caseRecord: c };
-  if (c.human_takeover) return { action: 'skipped', reason: 'human_takeover', caseRecord: c };
-  if (c.tms_action_confirmed || c.status === 'CLOSED_POLITELY' || c.status === 'HANDED_TO_OPS') {
-    return { action: 'skipped', reason: `terminal_status_${c.status}`, caseRecord: c };
-  }
-  if (c.messages.some((m) => m.role === 'customer')) {
-    return { action: 'skipped', reason: 'customer_replied', caseRecord: c };
-  }
+  const eligibility = getReminderAction(c, now.getTime());
+  if (eligibility.action === 'skipped') return { action: 'skipped', reason: eligibility.reason, caseRecord: c };
 
-  // Max 1 reminder rule: if already sent, hand to ops when handoff is due (or forced).
-  if (c.reminder_sent) {
-    const due = c.handoff_due_at ? Date.parse(c.handoff_due_at) <= now.getTime() : false;
-    if (!opts?.force && !due) {
-      return { action: 'skipped', reason: 'handoff_not_due', caseRecord: c };
-    }
+  if (eligibility.action === 'handed_to_ops') {
     c.status = 'HANDED_TO_OPS';
     c.handoff_due_at = null;
     c.handoff_summary = `No customer reply after initial outreach and 1 reminder (max-reminder policy). Handed to ops desk.`;
@@ -856,11 +847,6 @@ async function processCaseReminderUnlocked(conversationId: string, opts?: { forc
     addTimeline(c, 'safety', 'HANDED_TO_OPS', c.handoff_summary, 'warn');
     await store.saveCase(c);
     return { action: 'handed_to_ops', caseRecord: c };
-  }
-
-  const due = c.reminder_due_at ? Date.parse(c.reminder_due_at) <= now.getTime() : false;
-  if (!opts?.force && !due) {
-    return { action: 'skipped', reason: 'reminder_not_due', caseRecord: c };
   }
 
   const reminderText = buildReminderMessage(c.language, c.brand, c.awb);

@@ -9,15 +9,19 @@ export function sanitizeCase(c: ConversationCase) {
   const addressParts = [c.address?.line1, c.address?.landmark, c.draft_address?.line1, c.draft_address?.landmark,
     c.pending_action?.payload.line1, c.pending_action?.payload.landmark]
     .filter((part): part is string => typeof part === 'string' && part.trim().length > 2);
-  const maskText = (value: string | null | undefined) => {
+  const orderId = /^(?:[A-Za-z0-9_]|-)+$/.test(c.awb) && c.awb !== c.customer_phone_raw?.replace(/\D/g, '') ? c.awb : undefined;
+  const maskText = (value: string | null | undefined, trustedOrderId?: string) => {
     if (!value) return value;
     let result = value;
     for (const part of addressParts) result = result.replaceAll(part, '[ADDRESS_REDACTED]');
-    return maskPiiInText(result);
+    return maskPiiInText(result, trustedOrderId);
   };
   return {
     ...rest,
-    messages: rest.messages.map((m) => ({ ...m, text: maskText(m.text) ?? '' })),
+    messages: rest.messages.map((m) => ({
+      ...m,
+      text: maskText(m.text, m.role === 'agent' ? orderId : undefined) ?? '',
+    })),
     courier_remark: maskText(rest.courier_remark) ?? '',
     handoff_summary: maskText(rest.handoff_summary),
     next_recommended_action: maskText(rest.next_recommended_action),
@@ -66,19 +70,13 @@ export function maskAddress(line1: string | null | undefined): string {
   return '[ADDRESS_REDACTED]';
 }
 
-export function maskPiiInText(text: string | null | undefined): string {
+export function maskPiiInText(text: string | null | undefined, trustedOrderId?: string): string {
   if (!text) return '';
   let out = String(text);
   // Bearer tokens / API keys
   out = out.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [KEY_REDACTED]');
   // Emails
   out = out.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[EMAIL_REDACTED]');
-  // Indian phone numbers (with optional +91 / 91 / 0 prefix and spaces/hyphens)
-  out = out.replace(/(?:\+91[\s-]?|(?<!\d)91[\s-]?|(?<!\d)0)?[6-9](?:[\s-]?\d){9}(?!\d)/g, '[PHONE_REDACTED]');
-  // Any remaining long digit sequence (e.g. Aadhaar / account / phone-like)
-  out = out.replace(/(?<!\d)\d{8,}(?!\d)/g, '[NUMBER_REDACTED]');
-  // 6-digit Indian pincode in free text (skip common AWB alphanumeric patterns)
-  out = out.replace(/(?<![A-Za-z0-9])\d{6}(?![A-Za-z0-9])/g, '[PINCODE_REDACTED]');
   // Free-text address lines (house/flat/plot/apt/street/near/landmark followed by clause)
   out = out.replace(
     /\b(?:flat|house|h\.?\s*no\.?|plot|door|apt|apartment|sector|block|street|lane|road|nagar|colony|building|tower)\b[^.;\n]{2,80}/gi,
@@ -87,7 +85,16 @@ export function maskPiiInText(text: string | null | undefined): string {
   // Hindi/Tamil address markers
   out = out.replace(/(?:पता|मकान|फ्लैट|प्लॉट)[^।\n]{2,80}/g, '[ADDRESS_REDACTED]');
   out = out.replace(/(?:முகவரி|வீடு|பிளாட்)[^.\n]{2,80}/g, '[ADDRESS_REDACTED]');
-  return out;
+  // Only a known case identifier in an agent message can break a number match.
+  // This keeps a numeric AWB and the adjacent delivery date from forming a phone.
+  const orderPattern = trustedOrderId?.replace(/[.*+?^$${}()|[\]\\]/g, '\\$&');
+  const parts = orderPattern
+    ? out.split(new RegExp(`(?<![A-Za-z0-9_-])(${orderPattern})(?![A-Za-z0-9_-])`, 'g'))
+    : [out];
+  return parts.map((part, index) => index % 2 ? part : part
+    .replace(/(?:\+91[\s-]?|(?<!\d)91[\s-]?|(?<!\d)0)?[6-9](?:[\s-]?\d){9}(?!\d)/g, '[PHONE_REDACTED]')
+    .replace(/(?<!\d)\d{8,}(?!\d)/g, '[NUMBER_REDACTED]')
+    .replace(/(?<![A-Za-z0-9])\d{6}(?![A-Za-z0-9])/g, '[PINCODE_REDACTED]')).join('');
 }
 
 export function safeLog(level: 'info' | 'warn' | 'error', event: string, data?: Record<string, unknown>) {

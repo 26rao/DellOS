@@ -14,6 +14,8 @@ In customer chat, the selected case ID controls the transcript, composer and ret
 
 The operations client ranks the browser-scoped case list before paging it and separates active work from terminal history. A human takeover stays in active work until the case is released or the customer opts out. The desktop workspace and mobile drawer share one case view, and operator drafts are keyed by case ID. TMS write evidence and final delivery status come from separate persisted fields.
 
+Public create provisions a separate TMS tenant and persists the brand returned by the mock. The documented create payload has reason, language and customer name, and the mock currently defaults to Wakefit. Imported events use their TMS brand and the associated session-scoped policy.
+
 ## Conversation and write-back
 
 The deterministic agent detects language and handles date, slot, pincode, refusal, cancellation and payment requests. A proposal carries a semantic action key, and the orchestrator compares the proposal seen at request entry to the one held under the lock. A stale confirmation replays the new proposal. Human takeover pauses replies and STOP is processed during takeover. Explicit refusals may lead to an RTO proposal requiring confirmation.
@@ -28,6 +30,6 @@ Leases have a 180-second expiry and callers wait up to nine seconds to acquire a
 
 ## Scheduling and outcomes
 
-Cron polling checks the first page for recent arrivals and stores a cursor for the rest of the backlog. Intake dedupes by NDR ID within the workspace. Due reminders and handoffs are processed oldest first, in batches of up to 100 cases per run. A customer reply clears both timers. A TMS-confirmed action, takeover or opt-out stops reminder automation. Machine-run counts can be verified using authenticated cron responses and scheduler events.
+Cron polling checks the first page for recent arrivals and stores a cursor for the rest of the backlog. Intake dedupes by NDR ID within the workspace. Due reminders and handoffs are processed oldest first, in batches of up to 100 cases per run. Manual requests and scheduled jobs share the same eligibility rules. The server checks the due time and case state after acquiring the case lock. A customer reply clears both timers. A TMS-confirmed action, takeover or opt-out stops reminder automation. Machine-run counts can be verified using authenticated cron responses and scheduler events.
 
 The app tracks simulated contacts, terminal case resolutions, confirmed TMS actions and time to resolve. Rescued shipments require final delivery or POD information. Rescheduled, prepaid-pending and address-corrected shipments never count as delivered. Unit costs are estimates. See the [runbook](README.md#manual-hosting-and-automation-after-review) and [verification record](docs/PROGRESS.md).

@@ -7,14 +7,13 @@ import type {
   ReasonCode,
 } from './types';
 import {
-  addIstDays,
   enforceNoForbiddenPromises,
   getValidReattemptDates,
   isStopRequest,
   isValidPincodeFormat,
-  validateReattemptDate,
   validateSlot,
 } from './safety';
+import { extractReattemptDate, extractReattemptSlot } from './reattempt-input';
 import { makeIdempotencyKey } from './tms-client';
 
 export interface AgentContext {
@@ -35,7 +34,7 @@ export type AgentDecision =
   | { kind: 'already_confirmed' }
   | { kind: 'reschedule_change_request'; existing: { date: string; slot: string }; requested: { date: string; slot: DeliverySlot } }
   | { kind: 'dispute_reason'; reply: string }
-  | { kind: 'ask_followup'; reply: string; draftAddress?: ConversationCase['draft_address']; draftReattemptDate?: string; markUnclear?: boolean; needsAttentionReason?: string; clearPending?: boolean };
+  | { kind: 'ask_followup'; reply: string; draftAddress?: ConversationCase['draft_address']; draftReattemptDate?: string | null; markUnclear?: boolean; needsAttentionReason?: string; clearPending?: boolean };
 
 export function normalizeLanguage(lang: string | null | undefined, fallback: Language = 'en'): Language {
   if (!lang) return fallback;
@@ -290,78 +289,6 @@ function isPrepaidRequest(text: string): boolean {
 
 // --- Entity extraction ---
 
-function extractSlot(text: string): { slot?: DeliverySlot; unsupported?: string } {
-  const t = text.toLowerCase();
-  if (/\b(morning|subah|subha)\b|\d\s*a\.?m\b/.test(t) || /सुबह/.test(text) || /காலை/.test(text)) {
-    return { slot: 'morning' };
-  }
-  if (/\b(afternoon|dopahar|dopehar|noon|dophar)\b/.test(t) || /दोपहर/.test(text) || /மதியம்/.test(text)) {
-    return { slot: 'afternoon' };
-  }
-  if (/\b(evening|shaam|sham|pm\b)\b/.test(t) || /शाम/.test(text) || /மாலை/.test(text)) {
-    return { slot: 'evening' };
-  }
-  if (/\b(night|midnight|raat|late\s+night)\b/.test(t) || /रात/.test(text) || /இரவு/.test(text)) {
-    return { unsupported: 'night' };
-  }
-  return {};
-}
-
-function extractDate(text: string, now: Date): { date?: string; invalidReason?: 'SUNDAY' | 'PAST' | 'TOO_FAR' } {
-  // Explicit ISO date YYYY-MM-DD
-  const iso = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
-  if (iso) {
-    const v = validateReattemptDate(iso[1], now);
-    if (v.valid) return { date: iso[1] };
-    if (v.reason === 'SUNDAY' || v.reason === 'PAST' || v.reason === 'TOO_FAR') {
-      return { date: iso[1], invalidReason: v.reason };
-    }
-  }
-  // Explicit Sunday request
-  if (/\b(sunday|ravivar|itvaar|itwar)\b/i.test(text) || /(रविवार|इतवार)/.test(text) || /ஞாயிறு/.test(text)) {
-    return { invalidReason: 'SUNDAY' };
-  }
-  // Explicit yesterday / past
-  if (/\b(yesterday|last\s+week)\b/i.test(text)) {
-    return { invalidReason: 'PAST' };
-  }
-  // Explicit far-future ("next week", "in 5 days", "in 7 days", "next month")
-  if (/\b(next\s+week|next\s+month|agle\s+hafte|agle\s+mahine)\b/i.test(text)) {
-    return { invalidReason: 'TOO_FAR' };
-  }
-  const inDays = text.match(/\bin\s+(\d{1,2})\s+days?\b/i);
-  if (inDays) {
-    const offset = Number(inDays[1]);
-    const target = addIstDays(offset, now);
-    const v = validateReattemptDate(target.dateStr, now);
-    if (v.valid) return { date: target.dateStr };
-    return { date: target.dateStr, invalidReason: v.reason === 'SUNDAY' ? 'SUNDAY' : 'TOO_FAR' };
-  }
-
-  // Relative phrases in EN / Hinglish / HI / TA — check day-after-tomorrow BEFORE tomorrow!
-  let offset: number | null = null;
-  if (
-    /\b(day\s+after\s+tomorrow|parso|parson|day\s+after)\b/i.test(text) ||
-    /परसों/.test(text) ||
-    /நாளை\s*மறுநாள்/.test(text)
-  ) {
-    offset = 2;
-  } else if (/\b(tomorrow|kal|tmrw|tmr)\b/i.test(text) || /कल/.test(text) || /நாளை/.test(text)) {
-    offset = 1;
-  } else if (/\b(today|aaj)\b/i.test(text) || /आज/.test(text) || /இன்று/.test(text)) {
-    offset = 0;
-  }
-
-  if (offset !== null) {
-    const candidate = addIstDays(offset, now);
-    if (candidate.dayOfWeek === 0) {
-      return { date: candidate.dateStr, invalidReason: 'SUNDAY' };
-    }
-    return { date: candidate.dateStr };
-  }
-  return {};
-}
-
 function extractPincodeToken(text: string): string | null {
   // Prefer explicit pin/pincode label match (catches 4-7 digit typos like 41102 or 4110210).
   const labeled = text.match(/(?:pincode|pin\s*code|pin|पिनकोड|पिन|பின்கோடு)[:\s-]*([0-9]{4,8})/i);
@@ -483,8 +410,16 @@ function msgInvalidPincode(lang: Language, pincode: string, notServiceable: bool
   return m[lang];
 }
 
-function msgInvalidDate(lang: Language, reason: 'SUNDAY' | 'PAST' | 'TOO_FAR', validDates: string[]): string {
+function msgInvalidDate(lang: Language, reason: NonNullable<ReturnType<typeof extractReattemptDate>['invalidReason']>, validDates: string[]): string {
   const opts = validDates.join(', ');
+  if (reason === 'FORMAT' || reason === 'AMBIGUOUS') {
+    return {
+      en: `Please choose one valid date: ${opts}. Which date works for you?`,
+      hinglish: `Kripya ek date chunein: ${opts}. Kaunsi date theek rahegi?`,
+      hi: `कृपया एक तारीख चुनें: ${opts}। कौन-सी तारीख सही रहेगी?`,
+      ta: `ஒரு தேதியைத் தேர்வு செய்யுங்கள்: ${opts}. எந்த தேதி வசதியானது?`,
+    }[lang];
+  }
   const detailEn =
     reason === 'SUNDAY'
       ? 'We do not deliver on Sundays.'
@@ -507,6 +442,15 @@ function msgInvalidDate(lang: Language, reason: 'SUNDAY' | 'PAST' | 'TOO_FAR', v
         : `மறுமுயற்சி இன்றிலிருந்து 3 நாட்களுக்குள் மட்டுமே. கிடைக்கும் தேதிகள்: ${opts} (காலை/மதியம்/மாலை).`,
   };
   return m[lang];
+}
+
+function msgBroadSlots(lang: Language): string {
+  return {
+    en: 'We can schedule a broad delivery slot only. We cannot promise an exact arrival time.',
+    hinglish: 'Hum sirf subah, dopahar ya shaam ka slot schedule kar sakte hain. Exact time ka vaada nahi kar sakte.',
+    hi: 'हम केवल सुबह, दोपहर या शाम का स्लॉट तय कर सकते हैं। आने का सही समय तय नहीं कर सकते।',
+    ta: 'காலை, மதியம் அல்லது மாலை நேரப்பகுதியை மட்டும் பதிவு செய்யலாம். சரியான வருகை நேரத்திற்கு உத்தரவாதம் இல்லை.',
+  }[lang];
 }
 
 function msgAskMissingAddress(lang: Language, missing: string[]): string {
@@ -749,13 +693,15 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
   }
 
   // 4. Pending confirmation check (context-aware across natural phrasing & intent switches).
+  const dateEx = extractReattemptDate(trimmed, now);
+  const slotEx = extractReattemptSlot(trimmed);
+  const negatedSchedule = (dateEx.date || slotEx.slot) &&
+    /\bnot\s+(?:(?:on|in|the)\s+)*(?:tomorrow|today|morning|afternoon|evening|\d)|\b(?:kal|aaj|parso|subah|dopahar|shaam)\s+(?:nahi|nahin|nhi)\b|(?:कल|आज|सुबह|दोपहर|शाम)\s*(?:नहीं|नही)|(?:நாளை|இன்று|காலை|மதியம்|மாலை)\s*வேண்டாம்/i.test(trimmed);
   if (c.pending_action) {
     const pending = c.pending_action;
-    const date = extractDate(trimmed, now);
-    const slot = extractSlot(trimmed);
     const changedReattempt = pending.type === 'reattempt' &&
-      (date.invalidReason || (date.date && date.date !== pending.payload.date)
-        || slot.unsupported || (slot.slot && slot.slot !== pending.payload.slot));
+      (negatedSchedule || dateEx.invalidReason || (dateEx.date && dateEx.date !== pending.payload.date)
+        || slotEx.issue || slotEx.clock || (slotEx.slot && slotEx.slot !== pending.payload.slot));
     const changedAddress = pending.type === 'address_update' && extractAddressComponents(trimmed).looksLikeAddress;
     const pivotMarker = /\b(?:but|actually|instead|rather|lekin)\b|लेकिन|बल्कि|ஆனால்/.test(trimmed.toLowerCase());
     const rejected = (pending.type === 'rto' && isNegatedCancel(trimmed))
@@ -954,28 +900,27 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
   }
 
   // 9. Re-attempt date & slot flow.
-  const dateEx = extractDate(trimmed, now);
-  const slotEx = extractSlot(trimmed);
-
-  if (dateEx.invalidReason) {
+  if (dateEx.invalidReason || negatedSchedule) {
     return {
       kind: 'ask_followup',
       clearPending: true,
+      draftReattemptDate: null,
       reply: enforceNoForbiddenPromises(
-        msgInvalidDate(lang, dateEx.invalidReason, getValidReattemptDates(now)),
+        msgInvalidDate(lang, dateEx.invalidReason ?? 'AMBIGUOUS', getValidReattemptDates(now)),
         lang,
       ),
     };
   }
 
-  if (slotEx.unsupported) {
+  if (slotEx.issue) {
     return {
       kind: 'ask_followup',
       clearPending: true,
+      draftReattemptDate: dateEx.date ?? c.draft_reattempt_date,
       reply: enforceNoForbiddenPromises(
-        lang === 'en'
+        lang === 'en' && slotEx.issue === 'night'
           ? 'Sorry, night deliveries are not available. Please choose morning, afternoon, or evening.'
-          : msgAskClarify(lang, c.reason_code),
+          : `${msgBroadSlots(lang)} ${msgAskClarify(lang, c.reason_code)}`,
         lang,
       ),
     };
@@ -991,9 +936,18 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       };
     }
     const validDates = getValidReattemptDates(now);
-    const chosenDate = dateEx.date || (c.draft_reattempt_date && validDates.includes(c.draft_reattempt_date)
-      ? c.draft_reattempt_date : validDates[0]);
+    const previousDate = c.pending_action?.type === 'reattempt' ? c.pending_action.payload.date : c.draft_reattempt_date;
+    const chosenDate = dateEx.date ?? (previousDate && validDates.includes(previousDate) ? previousDate : null);
     const chosenSlot = slotEx.slot;
+
+    if (!chosenDate) {
+      return {
+        kind: 'ask_followup',
+        clearPending: true,
+        draftReattemptDate: null,
+        reply: `${slotEx.clock ? msgBroadSlots(lang) + ' ' : ''}${msgInvalidDate(lang, 'AMBIGUOUS', validDates)}`,
+      };
+    }
 
     if (!chosenSlot) {
       return {
@@ -1045,7 +999,10 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     };
     return {
       kind: 'propose_action',
-      reply: enforceNoForbiddenPromises(msgConfirmReattempt(lang, chosenDate, chosenSlot), lang),
+      reply: enforceNoForbiddenPromises(
+        `${slotEx.clock ? msgBroadSlots(lang) + ' ' : ''}${msgConfirmReattempt(lang, chosenDate, chosenSlot)}`,
+        lang,
+      ),
       pending,
     };
   }
