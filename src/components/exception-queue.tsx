@@ -5,6 +5,7 @@ import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, CircleAlert, ClipboardL
 import type { ConversationCase } from '@/lib/types';
 import { awaitingFirstOutreach, getCaseQueue, isCaseHistory, isCaseWaiting, needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
 import { RECOVERY_STAGES } from '@/lib/stages';
+import { outreachEvidence } from '@/lib/case-evidence';
 import { LANG_LABELS, REASON_LABELS, STATUS_META } from './case-status';
 
 type CaseRow = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
@@ -20,8 +21,8 @@ export function nextCaseStep(c: CaseRow): string {
 
 function getOutreachStatus(c: CaseRow, now: number): string | null {
   if (!awaitingFirstOutreach(c)) return null;
-  const deadline = Date.parse(c.sla_due_at);
-  if (!Number.isFinite(deadline)) return null;
+  const { dueAt: deadline } = outreachEvidence(c);
+  if (deadline === null) return 'Outreach target unavailable';
   if (deadline <= now) return 'First outreach overdue';
   return `First outreach due in ${Math.max(1, Math.ceil((deadline - now) / 60_000))}m`;
 }
@@ -147,7 +148,7 @@ export function ExceptionQueue({
             {loadError ? 'Queue unavailable' : !cases.length ? 'No cases yet' : hasFilters ? 'No cases match these filters' : history ? 'No resolved cases yet' : 'Active queue is clear'}
           </h3>
           <p className="mx-auto mt-1.5 max-w-xs text-xs leading-relaxed text-slate-600">
-            {loadError ? 'Refresh the console to load cases.' : !cases.length ? 'Create a sandbox case to try customer chat and follow the resulting TMS update.' : hasFilters ? 'Reset filters to see this queue again.' : history ? 'Closed conversations appear here.' : 'Review completed conversations in History.'}
+            {loadError ? 'Refresh the console to load cases.' : !cases.length ? 'Create a disposable case, reply in Customer chat, then open its activity timeline and TMS result.' : hasFilters ? 'Reset filters to see this queue again.' : history ? 'Closed conversations appear here.' : 'Review completed conversations in History.'}
           </p>
           {!loadError && !cases.length && <button type="button" onClick={onCreate} className="ops-primary mt-4"><Plus className="size-4" aria-hidden="true" /> Create test case</button>}
           {cases.length > 0 && !hasFilters && !history && <button type="button" onClick={() => switchView('history')} className="ops-link mt-3">View history</button>}

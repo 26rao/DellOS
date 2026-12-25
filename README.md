@@ -13,6 +13,8 @@ Use Node 24 and npm. Install dependencies with `npm ci`, copy `.env.example` to 
 
 Customer chat keeps the transcript and composer tied to the selected case, including when a previous request is still in flight. The chat opens at the latest message and uses the same status colors and labels as the operations console.
 
+The case panel labels the courier's reported issue and any recorded customer dispute. It shows customer confirmation and resolution source when the activity supports them. **Shipment details** shows case age and the time from the reported failed attempt to the first simulated message, measured against the 30-minute pilot target. The target is unavailable when the attempt timestamp is missing or unreliable. Simulated outreach measures a sandbox event.
+
 Reattempt dates use Indian Standard Time and the client window of today through three days ahead, excluding Sundays. The agent accepts ISO dates, day-first dates such as `28-12-26` or `28/12/2026`, an ordinal that uniquely identifies a date in the window, and common relative phrases. Unclear choices need clarification. Clock times can suggest a broad slot and never guarantee a precise arrival time.
 
 **Send reminder** is available only when the first follow-up is due and the customer has yet to reply. After one reminder, the next eligible action is ops handoff at its due time. The case workspace shows the reason when an action is disabled. Replies, STOP, takeover and closed cases end or suspend this automation.
@@ -44,6 +46,10 @@ New and subsequently saved cases use Node's AES-256-GCM when the key is configur
 
 With the key absent, malformed or unable to open the case, the server blocks address review and address writes. Other workflows and STOP remain available. New cases created before key setup retain their city while the existing address stays in the mock TMS. The evaluator's existing conversation-ID contract still returns its address confirmation in the `messages` array for the evaluator caller. It requires the key for address cases and does not grant access to browser reviews.
 
+Customer transcripts show safe acknowledgments or summaries of recorded requests. Unclassified customer free text is not retained for new replies while private storage is unavailable. The address envelope does not cover raw customer phones used by the existing STOP matching logic, customer names, city, or server-side sandbox TMS credentials. SQLite also retains sandbox credentials until the disposable database is removed. Free-form operator replies use address and PII heuristics, so keep this environment synthetic. The mock TMS retains addresses submitted to its write endpoint.
+
+If a deploy needs to be rolled back, use an encryption-aware revision with the same key. A pre-encryption build cannot safely interpret sealed proposals. Keep the encrypted records and matching key together in backups. The next successful case save after key recovery can resume legacy migration.
+
 ## Checks and costs
 
 Run `npm run typecheck`, `npm test`, `npm run eval` and `npm run build`. The 300-case harness uses the supplied pilot conversations and the real orchestrator behind a mocked TMS fetch boundary.
@@ -66,8 +72,10 @@ The brief requires silence after STOP. The 15 conflicts expect a one-time acknow
 4. Two ten-minute schedules give 288 deliveries/day, or 576 attempts if every delivery uses its one retry. Retries count toward QStash’s 1,000/day Free limit. Vercel Hobby native cron only runs daily. Both app cron routes accept GET and POST. The webhook uses POST with `x-webhook-secret`. Use polling when the sender cannot provide that header. [QStash pricing](https://upstash.com/pricing/qstash) · [Retry behavior](https://upstash.com/docs/qstash/features/retry) · [Vercel cron limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
 5. Confirm `/api/health` reports reachable Redis, evaluator hooks enabled and a configured polling key. Confirm QStash records 2xx deliveries for both routes and polling returns intake counts. Use three disposable cases to observe one reminder then handoff, cancellation on reply, and silence after STOP. Defaults are 20 minutes to the reminder and 20 more to handoff, with timing rounded to the next scheduler run. Repeat the two-session and evaluator smoke tests on the released origin.
 
-The deployed health endpoint reported a reachable Redis backend and enabled evaluator hooks. It reported no configured scheduler TMS key. Live QStash delivery still needs verification after setup. The seeded 2,000-case backlog takes multiple polls. A 30-minute outreach target needs monitoring under the real arrival rate, scheduler jitter and provider quotas.
+The deployed health endpoint reported reachable Redis and enabled evaluator hooks. It reported no configured scheduler TMS key. Live QStash delivery still needs verification after setup.
+
+Each scheduled poll requests at most three pages of up to 50 cases, shares the mock TMS limit of 30 requests/minute/key with other callers, and has a 30-second TMS request budget. Database writes and locks use additional execution time. The worker saves the cursor after each completely imported backfill page. A failed page remains the first page to resume. Later runs refresh page one when starting deeper in the backlog, leaving up to two pages for backfill. A stable 2,000-case backlog takes about 20 runs at this configuration, before retries or other contention. Offset pagination can move when the open list changes. Deduplication and repeating sweeps cover still-open cases, while a missed case that closes between scans may need webhook delivery or reconciliation. A 30-minute outreach target needs monitoring under the real arrival rate and provider quotas.
 
 ## AI usage
 
-The earlier implementation report credits Antigravity/Gemini for engineering assistance. Codex audited this checkout, reproduced regressions, edited the code and documentation, and ran tests. The application has no third-party LLM runtime path.
+The client brief specifies the workflows and safety constraints and leaves the engine implementation open. DellOS uses deterministic intent and entity rules for supported English, Hinglish, Hindi and Tamil phrases. It clarifies or hands off ambiguous requests. It has no third-party LLM runtime path. The earlier implementation report credits Antigravity/Gemini for engineering assistance. Codex audited the checkout and ran the documented checks.

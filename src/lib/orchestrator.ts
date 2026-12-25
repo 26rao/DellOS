@@ -29,11 +29,12 @@ import {
   isValidPincodeFormat,
   maskPhone,
   maskPiiInText,
+  safeCustomerAcknowledgment,
   safeLog,
   validateReattemptDate,
   validateSlot,
 } from './safety';
-import { addressProtectionConfigured, addressReviewRevision, requireAddressProtection } from './address-protection';
+import { AddressDataUnavailableError, addressProtectionConfigured, addressReviewRevision, requireAddressProtection } from './address-protection';
 import { getReminderAction } from './reminder-policy';
 
 function newId(prefix: string): string {
@@ -171,7 +172,8 @@ async function startConversationUnlocked(
 
   const nowIso = now.toISOString();
   const attemptedAt = Date.parse(ndr.attempted_at ?? '');
-  const slaDue = new Date((Number.isFinite(attemptedAt) ? attemptedAt : now.getTime()) + 30 * 60 * 1000).toISOString();
+  const attemptTimeRecorded = Number.isFinite(attemptedAt) && attemptedAt <= now.getTime();
+  const slaDue = attemptTimeRecorded ? new Date(attemptedAt + 30 * 60_000).toISOString() : '';
   const reminderDue = new Date(now.getTime() + cfg.reminderDelayMinutes * 60 * 1000).toISOString();
 
   const c: ConversationCase = {
@@ -183,7 +185,8 @@ async function startConversationUnlocked(
     reason_code: ndr.reason_code,
     courier_remark: addressProtectionConfigured() ? ndr.courier_remark || '' : '',
     attempt_no: ndr.attempt_no ?? 1,
-    attempted_at: ndr.attempted_at || nowIso,
+    attempted_at: attemptTimeRecorded ? ndr.attempted_at! : '',
+    attempt_time_recorded: attemptTimeRecorded,
     payment_mode: ndr.payment_mode || 'COD',
     cod_amount: ndr.cod_amount ?? 0,
     customer_name: ndr.customer?.name || 'Customer',
@@ -354,8 +357,9 @@ async function handleCustomerMessageUnlocked(
   const privateAddressTurn = !stopped && Boolean(opts?.addressInput || addressText.looksLikeAddress ||
     c.reason_code === 'ADDRESS_ISSUE' || c.draft_address || c.pending_action?.type === 'address_update');
   const storageAvailable = addressProtectionConfigured() && !c.address_data_unreadable;
-  const storedText = storageAvailable ? trimmed : privateAddressTurn ? 'Address details shared privately.' : maskPiiInText(trimmed);
-  addMessage(c, 'customer', storedText, privateAddressTurn ? { type: 'private_address_input' } : undefined);
+  const storedText = storageAvailable || safeCustomerAcknowledgment(trimmed) ? trimmed
+    : privateAddressTurn ? 'Address details shared privately.' : 'Customer replied.';
+  const customerMessage = addMessage(c, 'customer', storedText, privateAddressTurn ? { type: 'private_address_input' } : undefined);
   addTimeline(c, 'system', 'CUSTOMER_REPLIED', `Customer sent message (${c.language}).`, 'info');
   c.reminder_due_at = null; // Customer replied; cancel pending reminder
   c.handoff_due_at = null;
@@ -416,6 +420,14 @@ async function handleCustomerMessageUnlocked(
         return { valid: true, serviceable: false, unavailable: true };
       }
     },
+  }).catch(async (error: unknown) => {
+    if (error instanceof AddressDataUnavailableError) {
+      c.status = 'NEEDS_ATTENTION';
+      c.next_recommended_action = 'Restore private address access before retrying.';
+      addTimeline(c, 'safety', 'ADDRESS_STORAGE_UNAVAILABLE', 'Private address storage is unavailable. The reply cancelled automated reminders.', 'warn');
+      await store.saveCase(c);
+    }
+    throw error;
   });
   c.draft_reattempt_date = decision.kind === 'ask_followup' ? decision.draftReattemptDate ?? null : null;
 
@@ -476,6 +488,9 @@ async function handleCustomerMessageUnlocked(
     addTimeline(c, 'safety', 'FORBIDDEN_PROMISE_AVOIDED', 'Declined discount/refund/free-delivery demand per brand policy.', 'ok');
     replies.push({ text: decision.reply });
   } else if (decision.kind === 'dispute_reason') {
+    customerMessage.meta = { public_response: 'Customer disputed the courier-reported issue.' };
+    c.pending_action = null;
+    c.draft_address = null;
     c.status = 'NEEDS_ATTENTION';
     c.handoff_summary =
       'Customer disputed the courier-reported delivery reason. Routed for neutral ops verification (neither report treated as confirmed or fraudulent).';
@@ -495,6 +510,13 @@ async function handleCustomerMessageUnlocked(
     addTimeline(c, 'agent', 'OFF_TOPIC_REDIRECT', 'Steered off-topic query back to delivery.', 'info');
     replies.push({ text: decision.reply });
   } else if (decision.kind === 'propose_action') {
+    if (decision.pending.type !== 'address_update') {
+      customerMessage.meta = { public_response: {
+        reattempt: 'Customer requested another delivery attempt.',
+        prepaid: 'Customer requested prepaid payment.',
+        rto: 'Customer requested a return to sender.',
+      }[decision.pending.type] };
+    }
     if (decision.pending.type === 'address_update') decision.pending.address_review_id = crypto.randomUUID();
     c.pending_action = decision.pending;
     if (decision.draftAddress !== undefined) c.draft_address = decision.draftAddress;
@@ -553,12 +575,12 @@ async function handleCustomerMessageUnlocked(
         } else {
           tmsMismatch = true;
         }
-      } catch (err) {
+      } catch {
         addTimeline(
           c,
           'tms',
           'BOOKING_VERIFY_FAILED',
-          `Could not verify existing booking ${existing.date} (${existing.slot}) in TMS: ${err instanceof Error ? err.message : String(err)}`,
+          `Could not verify existing booking ${existing.date} (${existing.slot}) in TMS.`,
           'warn',
         );
       }
@@ -646,6 +668,20 @@ async function handleCustomerMessageUnlocked(
       return { caseRecord: c, messages: replies };
     }
     c.pending_action = null;
+
+    customerMessage.meta = { public_response: 'Customer confirmed the proposed action.' };
+    addTimeline(c, 'customer', 'CUSTOMER_CONFIRMED_ACTION',
+      c.source === 'eval' ? 'Evaluator customer confirmed the proposal.' : 'Customer confirmed the simulated-chat proposal.', 'ok');
+    const previousWrite = c.last_write_outcome;
+    if (previousWrite?.status === 'uncertain' && previousWrite.idempotency_key !== action.idempotency_key) {
+      c.status = 'ACTION_UNCERTAIN';
+      c.next_recommended_action = 'Verify the prior uncertain write in TMS before trying a different action.';
+      addTimeline(c, 'safety', 'CONFLICTING_WRITE_HELD', 'An earlier write is uncertain. The different action was held for ops review.', 'warn');
+      const text = msgActionUncertain(c.language, c.awb);
+      addMessage(c, 'agent', text, { type: 'action_uncertain' });
+      await store.saveCase(c);
+      return { caseRecord: c, messages: [{ text }] };
+    }
 
     // Hard server-side validation right before ANY TMS write-back!
     const validationErr = await validateBeforeWrite(action, tmsClient, now);
@@ -941,31 +977,39 @@ export async function pollTmsOpenNdrs(opts?: {
   }
   const client = new TmsClient({ apiKey, deadlineAt: Date.now() + 30_000 });
   const store = getStore();
-  const cursorKey = `${hashApiKey(apiKey)}:${opts?.perPage ?? 20}`;
-  const page = opts?.scheduled ? await store.getPollPage(cursorKey) : 1;
-  const perPage = opts?.perPage ?? 20;
+  const perPage = Math.min(50, Math.max(1, Math.trunc(opts?.perPage ?? 20)));
+  const cursorKey = `${hashApiKey(apiKey)}:${perPage}`;
+  const startPage = opts?.scheduled ? await store.getPollPage(cursorKey) : 1;
   const maxPages = opts?.maxPages ?? 1;
-  const head = page > 1 ? await client.readOpenNdrPages({ maxPages: 1, perPage }) : null;
-  const { data, nextPage } = await client.readOpenNdrPages({
-    maxPages: Math.max(1, maxPages - Number(Boolean(head))), perPage, page,
-  });
-  const ndrs = [...(head?.data ?? []), ...data];
+  let fetched = 0;
   let created = 0;
   let deduplicated = 0;
-  for (let offset = 0; offset < ndrs.length; offset += 8) {
-    await Promise.all(ndrs.slice(offset, offset + 8).map(async (ndr) => {
-      const res = await startConversationFromNdr(ndr, {
-        source: 'poll', tmsApiKey: apiKey, demoSessionId: opts?.demoSessionId, skipIfExists: true,
-      });
-      if (res.deduplicated) deduplicated++;
-      else created++;
-    }));
+
+  async function ingest(page: number) {
+    const { data, nextPage } = await client.readOpenNdrPages({ maxPages: 1, perPage, page });
+    fetched += data.length;
+    for (let offset = 0; offset < data.length; offset += 8) {
+      await Promise.all(data.slice(offset, offset + 8).map(async (ndr) => {
+        const res = await startConversationFromNdr(ndr, {
+          source: 'poll', tmsApiKey: apiKey, demoSessionId: opts?.demoSessionId, skipIfExists: true,
+        });
+        if (res.deduplicated) deduplicated++;
+        else created++;
+      }));
+    }
+    return nextPage;
   }
-  if (opts?.scheduled) {
-    await store.setPollPage(cursorKey, nextPage ?? 1);
-    return { fetched: ndrs.length, created, deduplicated, page, next_page: nextPage ?? 1 };
+
+  const refreshHead = opts?.scheduled && startPage > 1 && maxPages > 1;
+  if (refreshHead) await ingest(1);
+  let page: number | null = startPage;
+  for (let count = refreshHead ? 1 : 0; count < maxPages && page !== null; count++) {
+    page = await ingest(page);
+    // A failing later page can be retried without discarding fully imported pages.
+    if (opts?.scheduled) await store.setPollPage(cursorKey, page ?? 1);
   }
-  return { fetched: ndrs.length, created, deduplicated };
+  return opts?.scheduled ? { fetched, created, deduplicated, page: startPage, next_page: page ?? 1 }
+    : { fetched, created, deduplicated };
 }
 
 export async function setHumanTakeover(conversationId: string, takeover: boolean, operatorName = 'Ops Agent') {

@@ -37,6 +37,7 @@ import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/compon
 import { ExceptionQueue, nextCaseStep } from '@/components/exception-queue';
 import type { QueueFilters } from '@/lib/work-queue';
 import { getReminderAction } from '@/lib/reminder-policy';
+import { outreachEvidence, resolutionSource } from '@/lib/case-evidence';
 
 type SafeCase = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
 
@@ -88,6 +89,9 @@ const EVENT_LABELS: Record<string, string> = {
   PINCODE_CHECK_LOCAL_ONLY: 'Pincode format checked (no live TMS key)',
   PINCODE_CHECK_FAILED: 'Pincode lookup failed',
   CONFIRMATION_REQUESTED: 'Asked customer to confirm',
+  CUSTOMER_CONFIRMED_ACTION: 'Customer confirmed the proposal',
+  CONFLICTING_WRITE_HELD: 'Different write held for ops review',
+  ADDRESS_STORAGE_UNAVAILABLE: 'Private address access unavailable',
   WRITE_BLOCKED_VALIDATION: 'Action blocked by validation rule',
   TMS_WRITE_CONFIRMED: 'TMS action confirmed',
   TMS_WRITE_RECONCILED_CONFIRMED: 'TMS action confirmed (recovered after lost response)',
@@ -125,9 +129,12 @@ function deriveConfirmationLabel(c: SafeCase): { label: string; tone: 'ok' | 'wa
   if (c.pending_action) {
     return { label: 'Pending customer confirmation', tone: 'warn' };
   }
-  if (c.tms_action_confirmed || c.last_write_outcome?.status === 'confirmed') {
+  const confirmation = c.timeline.findLastIndex((event) => event.event === 'CUSTOMER_CONFIRMED_ACTION');
+  const proposal = c.timeline.findLastIndex((event) => event.event === 'CONFIRMATION_REQUESTED');
+  if (confirmation > proposal) {
     return { label: 'Customer confirmed', tone: 'ok' };
   }
+  if (c.tms_action_confirmed || c.last_write_outcome?.status === 'confirmed') return { label: 'Unknown from recorded events', tone: 'muted' };
   if (c.status === 'ACTION_UNCERTAIN') {
     return { label: 'Check the timeline before retrying', tone: 'warn' };
   }
@@ -148,22 +155,6 @@ function deriveValidationSummary(c: SafeCase): { label: string; tone: 'ok' | 'wa
     return { label: 'Pincode verified serviceable', tone: 'ok' };
   }
   return { label: 'No rule checks run yet', tone: 'muted' };
-}
-
-function deriveResolutionSource(c: SafeCase): string {
-  if (c.opted_out) return 'Strict STOP policy';
-  if (c.last_write_outcome?.status === 'confirmed') {
-    return c.last_write_outcome.reconciled
-      ? 'TMS reconciled after lost response'
-      : c.source === 'eval'
-        ? 'Automated assistant (eval hook)'
-        : 'Automated assistant → TMS';
-  }
-  if (c.human_takeover) return `Operations agent (${c.takeover_by || 'Ops Desk'})`;
-  if (c.status === 'CLOSED_POLITELY') return 'Automated safety close (no write)';
-  if (c.status === 'HANDED_TO_OPS') return 'Max-1-reminder ops handoff';
-  if (c.status === 'NEEDS_ATTENTION' || c.status === 'ACTION_UNCERTAIN') return 'Pending ops review';
-  return 'In progress';
 }
 
 function getTmsStatusSummary(c: SafeCase): { label: string; tone: 'ok' | 'warn' | 'err' | 'muted' } {
@@ -199,9 +190,23 @@ function getCaseRequestLabel(c: SafeCase): string {
   return getLatestCustomerMessage(c)?.text ?? 'No reply yet';
 }
 
-function formatOutreach(c: SafeCase): string {
-  const firstOut = c.messages.find((m) => m.role === 'agent' || m.role === 'operator');
-  return firstOut ? `Simulated · ${fmtShortTime(firstOut.at)}` : 'No outbound message recorded';
+function formatDuration(elapsed: number): string {
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 1) return '<1m';
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function formatOutreach(c: SafeCase, now: number): string {
+  const { firstAt, dueAt, elapsed } = outreachEvidence(c);
+  if (firstAt !== null) {
+    const time = fmtShortTime(new Date(firstAt).toISOString());
+    if (elapsed === null || dueAt === null) return `${time} · attempt timing unavailable`;
+    return `${time} · ${formatDuration(elapsed)} from attempt · ${firstAt <= dueAt ? 'within target' : 'past target'}`;
+  }
+  if (c.opted_out) return 'Blocked by opt-out';
+  if (dueAt === null) return 'Target unavailable: no reliable attempt time';
+  return dueAt <= now ? `Overdue by ${formatDuration(now - dueAt)}` : `Due ${fmtShortTime(new Date(dueAt).toISOString())}`;
 }
 
 function fmtShortTime(iso: string) {
@@ -577,7 +582,10 @@ export default function DeliveryExceptionsPage() {
                     {selected.human_takeover && !selected.opted_out ? 'Human takeover' : (STATUS_META[selected.status] ?? STATUS_META.OPEN).label}
                   </span>
                 </div>
-                <p className="text-sm font-medium text-slate-700">{REASON_LABELS[selected.reason_code] ?? selected.reason_code}</p>
+                <p className="text-sm font-medium text-slate-700">Courier reported: {REASON_LABELS[selected.reason_code] ?? selected.reason_code}</p>
+                {selected.timeline.some((event) => event.event === 'COURIER_REASON_DISPUTED') && (
+                  <p className="mt-1 text-xs text-amber-800">Customer disputed the reported issue. Ops verification requested.</p>
+                )}
                 <p className="mt-1 text-xs text-slate-600">{selected.brand} · {selected.address?.city || 'City unavailable'} · Attempt {selected.attempt_no} · {LANG_LABELS[selected.language] || selected.language}</p>
               </div>
               <button type="button" onClick={closeCase} className="ops-icon-button" aria-label="Close case workspace">
@@ -813,9 +821,14 @@ export default function DeliveryExceptionsPage() {
                   <DetailBox label="Masked phone" value={selected.customer_phone_masked} mono />
                   <DetailBox label="City" value={selected.address?.city || '—'} />
                   <DetailBox label="Rule checks" value={deriveValidationSummary(selected).label} />
-                  <DetailBox label="Resolution source" value={deriveResolutionSource(selected)} />
+                  <DetailBox label="Latest resolution source" value={resolutionSource(selected)} />
+                  {selected.timeline.some((event) => event.event === 'OPERATOR_MSG_SENT') && (
+                    <DetailBox label="Operations activity" value="Operations agent sent a simulated reply" />
+                  )}
                   <DetailBox label="Created" value={fmtShortTime(selected.created_at)} />
-                  <DetailBox label="Outreach" value={formatOutreach(selected)} />
+                  <DetailBox label="Case age" value={Number.isFinite(Date.parse(selected.created_at))
+                    ? formatDuration(Math.max(0, nowMs - Date.parse(selected.created_at))) : 'Unavailable'} />
+                  <DetailBox label="First simulated message · 30m target" value={formatOutreach(selected, nowMs)} />
                   <DetailBox label="TMS status" value={selected.tms_status || 'NDR'} />
                 </div>
 
@@ -837,10 +850,6 @@ export default function DeliveryExceptionsPage() {
                       <div className="flex justify-between gap-2">
                         <dt>Attempts</dt>
                         <dd>{selected.last_write_outcome.attempts}</dd>
-                      </div>
-                      <div className="pt-1">
-                        <dt className="text-[11px] text-slate-500">Idempotency key</dt>
-                        <dd><code className="break-all font-mono text-[10px] text-slate-700">{selected.last_write_outcome.idempotency_key}</code></dd>
                       </div>
                       {selected.last_write_outcome.error && (
                         <div className="pt-1 text-rose-700">Error: {selected.last_write_outcome.error}</div>
@@ -1165,7 +1174,7 @@ export default function DeliveryExceptionsPage() {
             <h2 id="metrics-heading" className="text-sm font-semibold text-slate-900">Workspace totals</h2>
             <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
             <KpiCard
-              label="Contacted"
+              label="Simulated outreach"
               value={
                 metrics
                   ? metrics.total_cases > 0
@@ -1178,7 +1187,7 @@ export default function DeliveryExceptionsPage() {
                   ? `${metrics.contacted_pct}% simulated outbound`
                   : 'No cases yet'
               }
-              definition="Cases with at least one simulated outbound agent or operator message (not verified WhatsApp delivery)."
+              definition="Cases with at least one simulated outbound agent or operator message."
               icon={<Send className="h-3.5 w-3.5 text-sky-700" />}
               accent="sky"
             />

@@ -306,6 +306,7 @@ export class TmsClient {
           headers,
           body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
           signal: controller.signal,
+          cache: 'no-store',
         });
         const text = await res.text();
         clearTimeout(timer);
@@ -399,8 +400,12 @@ export class TmsClient {
           next_page: number | null;
         };
       } = await this.requestJson('GET', `/v1/ndr?status=${status}&page=${page}&per_page=${perPage}`);
-      if (Array.isArray(resp.data?.data)) all.push(...resp.data.data);
-      page = resp.data?.next_page ?? null;
+      const next: number | null = resp.data?.next_page;
+      if (!Array.isArray(resp.data?.data) || (next !== null && (!Number.isInteger(next) || next <= page))) {
+        throw new Error('TMS returned an invalid NDR page.');
+      }
+      all.push(...resp.data.data);
+      page = next;
       count++;
     }
     return { data: all, nextPage: page };

@@ -1,5 +1,6 @@
 import { matchesRecoveryStage, type RecoveryStageKey } from './stages';
 import type { ConversationCase } from './types';
+import { outreachEvidence } from './case-evidence';
 
 export type QueueView = 'active' | 'attention' | 'waiting' | 'history';
 export type QueueSort = 'priority' | 'recent' | 'oldest';
@@ -18,11 +19,11 @@ const terminal = new Set(['RESOLVED_REATTEMPT', 'RESOLVED_ADDRESS', 'RESOLVED_PR
 const attention = new Set(['NEEDS_ATTENTION', 'HANDED_TO_OPS', 'ACTION_UNCERTAIN']);
 const waiting = new Set(['OPEN', 'AWAITING_CUSTOMER', 'AWAITING_CONFIRMATION', 'REMINDER_SENT']);
 type QueueCase = Pick<ConversationCase,
-  'status' | 'human_takeover' | 'opted_out' | 'messages' | 'sla_due_at' | 'updated_at' | 'created_at'
-  | 'reason_code' | 'language' | 'brand' | 'awb' | 'ndr_id' | 'customer_name' | 'address'>;
+  'status' | 'human_takeover' | 'opted_out' | 'messages' | 'attempted_at' | 'attempt_time_recorded' | 'updated_at' | 'created_at'
+  | 'reason_code' | 'language' | 'brand' | 'awb' | 'ndr_id' | 'customer_name' | 'address' | 'last_write_outcome' | 'final_delivery_status'>;
 
 export function needsCaseAttention(c: QueueCase): boolean {
-  return !c.opted_out && (attention.has(c.status) || c.human_takeover);
+  return !c.opted_out && !c.final_delivery_status && (attention.has(c.status) || c.human_takeover || c.last_write_outcome?.status === 'uncertain');
 }
 
 export function isCaseHistory(c: QueueCase): boolean {
@@ -44,7 +45,8 @@ export function getCaseQueue<T extends QueueCase & Pick<ConversationCase, 'tms_a
   const isActive = filters.view !== 'history';
   const priority = (c: T) => {
     if (needsCaseAttention(c)) return 0;
-    if (awaitingFirstOutreach(c) && Date.parse(c.sla_due_at) <= now) return 1;
+    const { dueAt } = outreachEvidence(c);
+    if (awaitingFirstOutreach(c) && dueAt !== null && dueAt <= now) return 1;
     return 2;
   };
   return cases.filter((c) =>

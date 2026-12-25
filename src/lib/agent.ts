@@ -720,6 +720,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
   // 4. Pending confirmation check (context-aware across natural phrasing & intent switches).
   const dateEx = extractReattemptDate(trimmed, now);
   const slotEx = extractReattemptSlot(trimmed);
+  const courierDispute = isCourierDispute(trimmed);
   const negatedSchedule = (dateEx.date || slotEx.slot) &&
     /\bnot\s+(?:(?:on|in|the)\s+)*(?:tomorrow|today|morning|afternoon|evening|\d)|\b(?:kal|aaj|parso|subah|dopahar|shaam)\s+(?:nahi|nahin|nhi)\b|(?:कल|आज|सुबह|दोपहर|शाम)\s*(?:नहीं|नही)|(?:நாளை|இன்று|காலை|மதியம்|மாலை)\s*வேண்டாம்/i.test(trimmed);
   if (c.pending_action) {
@@ -732,7 +733,13 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
     const pivotMarker = /\b(?:but|actually|instead|rather|lekin)\b|लेकिन|बल्कि|ஆனால்/.test(trimmed.toLowerCase());
     const rejected = (pending.type === 'rto' && isNegatedCancel(trimmed))
       || (pending.type === 'prepaid' && isNegatedPrepaid(trimmed));
-    if (!changedReattempt && !changedAddress && !pivotMarker && !rejected && isAffirmativeForPending(trimmed, pending.type)) {
+    const affirmative = isAffirmativeForPending(trimmed, pending.type);
+    const conditional = /\b(?:if|unless|maybe|agar|shayad)\b|अगर|यदि|शायद|என்றால்|ஒருவேளை/i.test(trimmed);
+    if (affirmative && conditional) {
+      return { kind: 'ask_followup', clearPending: true,
+        reply: enforceNoForbiddenPromises(msgAskClarify(lang, c.reason_code), lang) };
+    }
+    if (!changedReattempt && !changedAddress && !pivotMarker && !rejected && !courierDispute && affirmative) {
       if (!brandConfig.allowed_actions.includes(c.pending_action.type)) {
         return {
           kind: 'ask_followup',
@@ -846,7 +853,9 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
   const previousAddress = c.draft_address ?? (c.pending_action?.type === 'address_update' ? c.pending_action.payload : null);
   const isPincodeCorrectionFollowup = Boolean(previousAddress && addrExtracted.pincode && !addrExtracted.looksLikeAddress);
 
-  if (addrExtracted.looksLikeAddress || isPincodeCorrectionFollowup) {
+  const disputeOnly = courierDispute && !ctx.addressInput && !addrExtracted.pincode && !addrExtracted.landmark &&
+    !/\b(?:change|update|correct|edit|new)\s+(?:(?:my|the|delivery)\s+)*address\b|नया\s*पता|புதிய\s*முகவரி/i.test(trimmed);
+  if (!disputeOnly && (addrExtracted.looksLikeAddress || isPincodeCorrectionFollowup)) {
     const privateReview = Boolean(c.demo_session_id);
     if (!brandConfig.allowed_actions.includes('address_update')) {
       return {
@@ -1045,7 +1054,7 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
   }
 
   // 10. Customer disputes courier's reported failure reason (only when no concrete booking action was parsed above).
-  if (isCourierDispute(trimmed)) {
+  if (courierDispute) {
     return {
       kind: 'dispute_reason',
       reply: enforceNoForbiddenPromises(msgDisputeAcknowledged(lang, c.awb), lang),

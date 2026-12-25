@@ -16,6 +16,7 @@ import {
 import { safeTokenEqual } from '../src/lib/auth';
 import { computeIssueBreakdown, computeRecoveryCounts, matchesRecoveryStage } from '../src/lib/stages';
 import { getCaseQueue, type QueueFilters } from '../src/lib/work-queue';
+import { outreachEvidence, resolutionSource } from '../src/lib/case-evidence';
 import { getDemoSession } from '../src/lib/demo-session';
 import { AddressDataUnavailableError, decodeCase, encodeCase } from '../src/lib/address-protection';
 import { GET as getAddressReview } from '../src/app/api/cases/[id]/address-review/route';
@@ -54,7 +55,7 @@ test('Active queue keeps actionable cases ahead of routine work and keeps termin
     awb, ndr_id: awb, brand: 'Sandbox', reason_code: 'ADDRESS_ISSUE', language: 'en' as const,
     customer_name: 'Sandbox', address: makeNdr().address, status, human_takeover: takeover,
     opted_out: status === 'OPTED_OUT', tms_action_confirmed: status === 'RESOLVED_REATTEMPT',
-    created_at: updatedAt, updated_at: updatedAt, sla_due_at: '2026-12-24T02:00:00Z',
+    created_at: updatedAt, updated_at: updatedAt, attempted_at: '2026-12-24T01:30:00Z',
     messages: [] as ChatMessage[],
   });
   const cases = [
@@ -608,6 +609,95 @@ test('Private address review is owner-only and non-cacheable, and only the revie
   assert.equal(stopped.pending_action, null);
   assert.equal(stopped.address.line1, second.line1);
   assert.deepEqual(writes, [second]);
+});
+
+test('An address reply still cancels reminders when the key is absent', async () => {
+  const key = process.env.ADDRESS_DATA_KEY!;
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  delete process.env.ADDRESS_DATA_KEY;
+  try {
+    const { caseRecord } = await startConversationFromNdr(makeNdr({
+      reason_code: 'ADDRESS_ISSUE', address: { line1: 'Synthetic Origination', city: 'Pune', pincode: '411001' },
+    }), { source: 'demo' });
+    assert.ok(caseRecord.reminder_due_at);
+    assert.equal(caseRecord.address.line1, '');
+    await assert.rejects(handleCustomerMessage(caseRecord.conversation_id, 'Use Flat 15, Example Close, near Marker, pincode 411001'), AddressDataUnavailableError);
+    const saved = (await store.getCase(caseRecord.conversation_id, true))!;
+    assert.equal(saved.reminder_due_at, null);
+    assert.equal(saved.handoff_due_at, null);
+    assert.equal(saved.status, 'NEEDS_ATTENTION');
+    assert.ok(!JSON.stringify(saved).includes('Example Close'));
+    const sweep = await processCaseReminder(caseRecord.conversation_id, { now: new Date(Date.now() + 86400_000) });
+    assert.equal(sweep.action, 'skipped');
+  } finally {
+    process.env.ADDRESS_DATA_KEY = key;
+  }
+});
+
+test('Conditional confirmation and a courier dispute do not execute a stale reattempt', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const now = new Date('2026-12-21T07:00:00Z');
+  let writes = 0;
+  const client = new TmsClient({ apiKey: 'synthetic-test', disableWaitForTests: true,
+    fetchImpl: async () => { writes++; throw new Error('Unexpected TMS request'); } });
+  const { caseRecord } = await startConversationFromNdr(makeNdr(), { source: 'demo', now });
+  const send = (text: string) => handleCustomerMessage(caseRecord.conversation_id, text, { now, tmsClientOverride: client });
+  assert.ok((await send('Tomorrow afternoon, please')).caseRecord.pending_action);
+  assert.equal((await send('Yes, deliver only if someone calls')).caseRecord.pending_action, null);
+  assert.ok((await send('Tomorrow afternoon, please')).caseRecord.pending_action);
+  const disputed = await send('My address is correct. Nobody called.');
+  assert.equal(disputed.caseRecord.status, 'NEEDS_ATTENTION');
+  assert.equal(disputed.caseRecord.pending_action, null);
+  assert.ok(disputed.caseRecord.timeline.some((event) => event.event === 'COURIER_REASON_DISPUTED'));
+  assert.match(disputed.messages[0].text, /verify/i);
+  await send('Yes, correct.');
+  assert.equal(writes, 0);
+});
+
+test('A different proposal cannot write after an uncertain TMS result', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const now = new Date('2026-12-21T07:00:00Z');
+  const paths: string[] = [];
+  const client = new TmsClient({ apiKey: 'synthetic-test', maxRetries: 0, disableWaitForTests: true,
+    fetchImpl: async (input, init) => {
+      if (init?.method === 'POST') {
+        paths.push(new URL(String(input)).pathname);
+        return Response.json({}, { status: 500 });
+      }
+      return Response.json({ status: 'NDR' });
+    },
+  });
+  const { caseRecord } = await startConversationFromNdr(makeNdr(), { source: 'eval', now });
+  const send = (text: string) => handleCustomerMessage(caseRecord.conversation_id, text, { now, tmsClientOverride: client });
+  await send('Tomorrow afternoon, please');
+  const uncertain = await send('Yes, correct.');
+  assert.equal(uncertain.caseRecord.status, 'ACTION_UNCERTAIN');
+  assert.equal(sanitizeCase(uncertain.caseRecord).last_write_outcome?.idempotency_key, '');
+  assert.ok((await store.getCase(caseRecord.conversation_id))?.last_write_outcome?.idempotency_key);
+  await send('Please cancel this order.');
+  const held = await send('Yes, correct.');
+  assert.equal(held.caseRecord.status, 'ACTION_UNCERTAIN');
+  assert.ok(held.caseRecord.timeline.some((event) => event.event === 'CONFLICTING_WRITE_HELD'));
+  assert.equal(paths.length, 1);
+  assert.match(paths[0], /reattempt$/);
+});
+
+test('Outreach evidence uses recorded attempt time and resolution uses activity', () => {
+  const created_at = '2026-12-21T07:00:00Z';
+  const attempted_at = '2026-12-21T06:25:00Z';
+  const messages: ChatMessage[] = [{ id: 'notice', role: 'agent', at: created_at, text: 'Opening notice' }];
+  const timing = outreachEvidence({ created_at, attempted_at, messages });
+  assert.equal(timing.dueAt, Date.parse('2026-12-21T06:55:00Z'));
+  assert.equal(timing.elapsed, 35 * 60_000);
+  assert.equal(outreachEvidence({ created_at, attempted_at: created_at, messages }).dueAt, null);
+  assert.equal(outreachEvidence({ created_at, attempted_at: '', attempt_time_recorded: false, messages }).elapsed, null);
+  assert.equal(resolutionSource({ timeline: [] }), 'Unknown');
+  assert.equal(resolutionSource({ timeline: [{ id: 'tms', at: created_at, source: 'tms', event: 'TMS_WRITE_CONFIRMED', detail: '' },
+    { id: 'ops', at: created_at, source: 'operator', event: 'OPERATOR_MSG_SENT', detail: '' }] }),
+  'Automated write confirmed by TMS');
 });
 
 test('Unclear customer text stays local even when a provider variable exists', async () => {
@@ -1255,6 +1345,38 @@ test('Scheduled polling returns to page one for recent cases and advances the ba
     assert.equal(sweep.deduplicated, 1);
     assert.equal(sweep.next_page, 1);
     assert.deepEqual(pages, [1, 2, 3, 1, 4, 5]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Interrupted scheduled poll resumes at the first incomplete page without duplicating cases', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const originalFetch = globalThis.fetch;
+  let interrupted = true;
+  const pages: number[] = [];
+  globalThis.fetch = async (url) => {
+    const page = Number(new URL(String(url)).searchParams.get('page'));
+    pages.push(page);
+    if (page === 2 && interrupted) return Response.json({ data: [] }); // malformed success
+    return Response.json({
+      data: Array.from({ length: 50 }, (_, index) => makeNdr({ ndr_id: `BACKLOG-${page}-${index}`, awb: `BACKLOG-${page}-${index}` })),
+      next_page: page < 3 ? page + 1 : null,
+    });
+  };
+  try {
+    const options = { apiKey: 'interrupted-poll-fixture', perPage: 50, maxPages: 3, scheduled: true };
+    await assert.rejects(pollTmsOpenNdrs(options), /invalid NDR page/);
+    assert.equal((await store.listCases()).length, 50);
+    interrupted = false;
+    const result = await pollTmsOpenNdrs(options);
+    assert.equal(result.page, 2);
+    assert.equal(result.next_page, 1);
+    assert.equal(result.created, 100);
+    assert.equal(result.deduplicated, 50);
+    assert.deepEqual(pages, [1, 2, 1, 2, 3]);
+    assert.equal((await store.listCases()).length, 150);
   } finally {
     globalThis.fetch = originalFetch;
   }

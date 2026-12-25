@@ -88,7 +88,7 @@ export interface ChatMessage {
 export interface TimelineEvent {
   id: string;
   at: string;
-  source: 'tms' | 'agent' | 'operator' | 'system' | 'safety';
+  source: 'tms' | 'agent' | 'operator' | 'customer' | 'system' | 'safety';
   event: string;
   detail: string;
   status?: 'ok' | 'warn' | 'error' | 'info';
@@ -130,6 +130,7 @@ export interface ConversationCase {
   courier_remark: string;
   attempt_no: number;
   attempted_at: string;
+  attempt_time_recorded?: boolean;
   payment_mode: string;
   cod_amount: number;
   customer_name: string;

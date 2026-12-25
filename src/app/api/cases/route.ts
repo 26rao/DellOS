@@ -5,6 +5,7 @@ import { demoSession, getDemoSession } from '@/lib/demo-session';
 import { startConversationFromNdr } from '@/lib/orchestrator';
 import { sanitizeCase } from '@/lib/safety';
 import type { TmsNdrEvent } from '@/lib/types';
+import { needsCaseAttention } from '@/lib/work-queue';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,11 +26,7 @@ export async function GET(req: NextRequest) {
   if (reason) cases = cases.filter((c) => c.reason_code === reason);
   if (language) cases = cases.filter((c) => c.language === language);
   if (brand) cases = cases.filter((c) => c.brand === brand);
-  if (attention) {
-    cases = cases.filter((c) =>
-      ['NEEDS_ATTENTION', 'HANDED_TO_OPS', 'ACTION_UNCERTAIN'].includes(c.status) || c.human_takeover,
-    );
-  }
+  if (attention) cases = cases.filter(needsCaseAttention);
   if (q) {
     cases = cases.filter(
       (c) =>

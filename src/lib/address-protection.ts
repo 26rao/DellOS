@@ -86,7 +86,8 @@ export function encodeCase(c: ConversationCase): ConversationCase {
     courier_remark: safe.courier_remark,
     messages: safe.messages,
     timeline: safe.timeline,
-    last_write_outcome: safe.last_write_outcome,
+    last_write_outcome: safe.last_write_outcome && c.last_write_outcome
+      ? { ...safe.last_write_outcome, idempotency_key: c.last_write_outcome.idempotency_key } : safe.last_write_outcome,
     handoff_summary: safe.handoff_summary,
     next_recommended_action: safe.next_recommended_action,
   };

@@ -2,6 +2,15 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Correctness and judge release pass
+
+- Reviewed the deployed address implementation at `35eafa4` and confirmed public health reported no address key and no scheduler TMS key. This pass requires no new key or encryption format. The existing key still enables address correction.
+- Missing or unreadable address storage now preserves the customer-reply event, cancels reminder timers and keeps recoverable ciphertext. Customer free text projects as a safe acknowledgment or request summary. Known address details are available only through owner review. TMS reads bypass request caching, and upstream booking errors no longer enter the case timeline.
+- A conditional confirmation or courier dispute can no longer lead to a stale write. A different action is held while a previous write is uncertain. The case panel reports recorded confirmation, resolution source, courier dispute and simulated outreach timing. Missing attempt timestamps leave the target unavailable.
+- The scheduler checkpoints each fully imported backfill page. A local 150-case interruption fixture confirmed resume without duplicate cases. Provider limits, offset pagination and timing implications are in the [scheduler setup](../README.md#manual-hosting-and-automation-after-review).
+- A local production HTTP audit with a disposable mock-TMS tenant verified authenticated polling, private intake, webhook replay deduplication, one reminder then handoff, and cancellation on reply or STOP. Hosted QStash delivery remains unverified.
+- Seven focused regressions, typecheck, all 43 tests and the production build passed. The pilot evaluation returned 285 passes, zero failures and 15 STOP-policy conflicts. Chrome with disposable mock-TMS cases verified private review, independent session denial, invalid and unserviceable pincodes, a blocked stale confirmation, exact write-back, reminder eligibility and evidence in History. The production build also started keyless and served safe projections for both encrypted and legacy fixtures without erasing stored data.
+
 ## Private address review
 
 - The case store protects street, landmark, pincode, drafts and original message text with a server-only AES-256-GCM key. Public operations responses use the case projection. Only the owning browser can request its pending proposal, using a non-cacheable response.

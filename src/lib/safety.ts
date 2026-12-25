@@ -1,5 +1,9 @@
 import type { ConversationCase, DeliverySlot, Language } from './types';
 
+export function safeCustomerAcknowledgment(text: string): boolean {
+  return /^(?:stop|yes(?:,?\s+correct)?|no|okay|ok|confirm|haan(?:\s+sahi\s+hai)?|हाँ(?:,?\s+सही\s+है)?|ஆம்(?:,?\s+சரி)?)[!.।\s]*$/i.test(text.trim());
+}
+
 /** Strip raw phone, ephemeral TMS key refs, and raw street address lines before returning cases over HTTP APIs. */
 export function sanitizeCase(c: ConversationCase) {
   const { customer_phone_raw: _omitPhone, eval_tms_api_key_ref: _omitKey, demo_session_id: _omitSession,
@@ -36,7 +40,9 @@ export function sanitizeCase(c: ConversationCase) {
           : m.role === 'customer'
             ? 'Address details shared privately.'
             : 'Address details are private.'
-        : masked;
+        : m.role === 'customer' && !safeCustomerAcknowledgment(masked)
+          ? typeof m.meta?.public_response === 'string' ? m.meta.public_response : 'Customer replied.'
+          : masked;
       return {
         ...m, text,
         ...(privateText && (m.role === 'customer' || m.role === 'operator')
@@ -52,7 +58,7 @@ export function sanitizeCase(c: ConversationCase) {
       ...event, detail: maskText(event.detail) ?? '', meta: undefined,
     })),
     last_write_outcome: rest.last_write_outcome
-      ? { ...rest.last_write_outcome, error: rest.last_write_outcome.action === 'address_update' && rest.last_write_outcome.error
+      ? { ...rest.last_write_outcome, idempotency_key: '', error: rest.last_write_outcome.action === 'address_update' && rest.last_write_outcome.error
         ? 'Transport system did not confirm the address update.' : maskText(rest.last_write_outcome.error) ?? undefined }
       : rest.last_write_outcome,
     pending_action:
