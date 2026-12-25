@@ -15,9 +15,10 @@ const tms = new TmsClient({
       process.send?.({ call: path.split('/').at(-1) });
     });
     if (path.includes('/pincodes/')) return Response.json({ valid: true, serviceable: true });
+    const awb = decodeURIComponent(path.split('/')[3]);
     return Response.json(path.endsWith('/opt-out')
-      ? { opted_out: true }
-      : { status: 'REATTEMPT_SCHEDULED', next_attempt: { date: '2026-12-25', slot: 'morning' } });
+      ? { awb, opted_out: true }
+      : { awb, status: 'REATTEMPT_SCHEDULED', next_attempt: { date: '2026-12-25', slot: 'morning' } });
   },
 });
 

@@ -459,8 +459,8 @@ export class TmsClient {
           idempotencyKey,
           singleAttempt: true, // reconcile via GET before every retry on uncertain write
         });
-        if (action === 'address' && !matchesExpected(data)) {
-          throw new Error('Transport system did not return the submitted address.');
+        if (data?.awb !== awb || !matchesExpected(data)) {
+          throw new Error('Transport system did not confirm the requested change.');
         }
         return {
           outcome: 'confirmed',
@@ -487,7 +487,7 @@ export class TmsClient {
         // Reconcile: did the write actually succeed even though the response was lost?
         try {
           const current = await this.getShipment(awb);
-          if (matchesExpected(current)) {
+          if (current?.awb === awb && matchesExpected(current)) {
             safeLog('info', 'tms.write_reconciled', { awb, action, attempt, idempotencyKey });
             return {
               outcome: 'confirmed',

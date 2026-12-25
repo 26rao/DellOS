@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       conversation_id: res.conversation_id,
       messages: res.messages.map((m) => ({ text: m.text })),
-    });
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const status = /not found/i.test(msg) ? 404 : err instanceof TmsApiError && err.status === 503 ? 503 : 502;

@@ -31,6 +31,10 @@ About 18% of COD shipments fail at the first attempt. Dellivery’s 40-person ND
 | Reattempt success | Above 70%. Requires delivery outcomes after the reattempt. |
 | Cost per rescued shipment | Up to ₹10 per the kick-off. Join actual messaging and infrastructure spend to verified deliveries. |
 
+## Week-one measurement
+
+Start with one sandbox cohort. Measure daily case counts and first outreach within 30 minutes, median and 95th-percentile resolution time, handoff reasons, duplicate writes and messages after STOP. Review unresolved cases by brand, reason and language. Inspect sample confirmations against TMS and investigate safety exceptions immediately. In a live pilot, join AWBs to final delivery or RTO events and provider bills before reporting rescue rate, reattempt success or cost per rescue.
+
 ## Scope, controls and dependencies
 
 - The build covers the sandbox TMS, multilingual web chat, queue and filters, timeline, operator takeover, reminder and handoff, and evaluation HTTP hooks. Real WhatsApp, live voice, payment settlement and a final proof-of-delivery feed are outside the FDE scope.

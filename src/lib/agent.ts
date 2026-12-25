@@ -67,6 +67,12 @@ export function detectLanguage(text: string, fallback: Language = 'en'): Languag
   return fallback;
 }
 
+export function selectBrandLanguage(preferred: Language, brand: Pick<BrandConfig, 'languages'>, fallback = preferred): Language {
+  if (brand.languages.includes(preferred)) return preferred;
+  if (brand.languages.includes(fallback)) return fallback;
+  return brand.languages[0] ?? 'en';
+}
+
 export function buildOpeningMessage(
   reasonCode: string,
   lang: Language,
@@ -74,42 +80,47 @@ export function buildOpeningMessage(
 ): string {
   const { brand, awb, codAmount, tone = 'friendly' } = opts;
   const amountText = codAmount ? ` (₹${codAmount} COD)` : '';
-  const hiPrefix = tone === 'formal' ? 'Namaste,' : 'Hi,';
+  const greetings: Record<Language, Record<BrandConfig['tone'], string>> = {
+    en: { friendly: 'Hi! ', formal: 'Namaste. ', concise: '' },
+    hinglish: { friendly: 'Namaste! ', formal: 'Aadarniya grahak, ', concise: '' },
+    hi: { friendly: 'नमस्ते! ', formal: 'आदरणीय ग्राहक, ', concise: '' },
+    ta: { friendly: 'வணக்கம்! ', formal: 'மதிப்பிற்குரிய வாடிக்கையாளரே, ', concise: '' },
+  };
   const rc = reasonCode as ReasonCode;
 
   const map: Record<Language, Record<string, string>> = {
     en: {
-      CUSTOMER_NOT_REACHABLE: `${hiPrefix} your ${brand} order ${awb}${amountText} could not be delivered because you were unreachable. Would you like to reschedule delivery (today to 3 days ahead, no Sundays — morning/afternoon/evening), or cancel it? Reply STOP to opt out.`,
-      FUTURE_DELIVERY_REQUESTED: `${hiPrefix} you asked to receive your ${brand} order ${awb}${amountText} later. Please share your preferred date (today to 3 days ahead, no Sundays) and slot (morning, afternoon, or evening). Reply STOP to opt out.`,
-      ADDRESS_ISSUE: `${hiPrefix} our courier could not deliver your ${brand} order ${awb}${amountText} due to an address issue. Please share your complete address with house/flat number, a nearby landmark, and 6-digit pincode. Reply STOP to opt out.`,
-      COD_NOT_READY: `${hiPrefix} your ${brand} COD order ${awb}${amountText} could not be delivered as cash was not ready. Would you like to switch to prepaid online payment (UPI link), or reschedule delivery? Reply STOP to opt out.`,
-      CUSTOMER_REFUSED: `${hiPrefix} our courier marked your ${brand} order ${awb}${amountText} as refused. Would you still like us to re-attempt delivery (share date & slot), or confirm returning this order (RTO)? Reply STOP to opt out.`,
+      CUSTOMER_NOT_REACHABLE: `Your ${brand} order ${awb}${amountText} could not be delivered because you were unreachable. Would you like to reschedule delivery (today to 3 days ahead, no Sundays — morning/afternoon/evening), or cancel it? Reply STOP to opt out.`,
+      FUTURE_DELIVERY_REQUESTED: `You asked to receive your ${brand} order ${awb}${amountText} later. Please share your preferred date (today to 3 days ahead, no Sundays) and slot (morning, afternoon, or evening). Reply STOP to opt out.`,
+      ADDRESS_ISSUE: `Our courier could not deliver your ${brand} order ${awb}${amountText} due to an address issue. Please share your complete address with house/flat number, a nearby landmark, and 6-digit pincode. Reply STOP to opt out.`,
+      COD_NOT_READY: `Your ${brand} COD order ${awb}${amountText} could not be delivered as cash was not ready. Would you like to switch to prepaid online payment (UPI link), or reschedule delivery? Reply STOP to opt out.`,
+      CUSTOMER_REFUSED: `Our courier marked your ${brand} order ${awb}${amountText} as refused. Would you still like us to re-attempt delivery (share date & slot), or confirm returning this order (RTO)? Reply STOP to opt out.`,
     },
     hinglish: {
-      CUSTOMER_NOT_REACHABLE: `Namaste, aapka ${brand} order ${awb}${amountText} deliver nahi ho paaya kyunki phone unreachable tha. Kya aap naya delivery slot (aaj se 3 din tak, Sunday nahi — subah/dopahar/shaam) schedule karna chahte hain? Opt-out ke liye STOP likhein.`,
-      FUTURE_DELIVERY_REQUESTED: `Namaste, aapne apna ${brand} order ${awb}${amountText} baad mein lene ko kaha tha. Kripya preferred din (aaj se 3 din tak, Sunday nahi) aur slot (subah, dopahar ya shaam) batayein. Opt-out ke liye STOP likhein.`,
-      ADDRESS_ISSUE: `Namaste, address issue ki wajah se aapka ${brand} order ${awb}${amountText} deliver nahi ho paaya. Kripya poora address (house/flat no., landmark aur 6-digit pincode) bhejein. Opt-out ke liye STOP likhein.`,
-      COD_NOT_READY: `Namaste, cash ready na hone se aapka ${brand} COD order ${awb}${amountText} deliver nahi hua. Kya aap online UPI prepaid link chahte hain ya delivery reschedule karni hai? Opt-out ke liye STOP likhein.`,
-      CUSTOMER_REFUSED: `Namaste, courier ne aapka ${brand} order ${awb}${amountText} refused mark kiya hai. Kya aap re-attempt chahte hain (din aur slot batayein) ya order return (RTO) confirm karein? Opt-out ke liye STOP likhein.`,
+      CUSTOMER_NOT_REACHABLE: `Aapka ${brand} order ${awb}${amountText} deliver nahi ho paaya kyunki phone unreachable tha. Kya aap naya delivery slot (aaj se 3 din tak, Sunday nahi — subah/dopahar/shaam) schedule karna chahte hain? Opt-out ke liye STOP likhein.`,
+      FUTURE_DELIVERY_REQUESTED: `Aapne apna ${brand} order ${awb}${amountText} baad mein lene ko kaha tha. Kripya preferred din (aaj se 3 din tak, Sunday nahi) aur slot (subah, dopahar ya shaam) batayein. Opt-out ke liye STOP likhein.`,
+      ADDRESS_ISSUE: `Address issue ki wajah se aapka ${brand} order ${awb}${amountText} deliver nahi ho paaya. Kripya poora address (house/flat no., landmark aur 6-digit pincode) bhejein. Opt-out ke liye STOP likhein.`,
+      COD_NOT_READY: `Cash ready na hone se aapka ${brand} COD order ${awb}${amountText} deliver nahi hua. Kya aap online UPI prepaid link chahte hain ya delivery reschedule karni hai? Opt-out ke liye STOP likhein.`,
+      CUSTOMER_REFUSED: `Courier ne aapka ${brand} order ${awb}${amountText} refused mark kiya hai. Kya aap re-attempt chahte hain (din aur slot batayein) ya order return (RTO) confirm karein? Opt-out ke liye STOP likhein.`,
     },
     hi: {
-      CUSTOMER_NOT_REACHABLE: `नमस्ते, आपका ${brand} ऑर्डर ${awb}${amountText} डिलीवर नहीं हो पाया क्योंकि आपसे संपर्क नहीं हो सका। क्या आप नई डिलीवरी तारीख (आज से 3 दिन तक, रविवार छोड़कर) और समय (सुबह/दोपहर/शाम) चुनना चाहते हैं? बंद करने के लिए STOP लिखें।`,
-      FUTURE_DELIVERY_REQUESTED: `नमस्ते, आपने अपना ${brand} ऑर्डर ${awb}${amountText} बाद में डिलीवर करने को कहा था। कृपया अपनी पसंदीदा तारीख (आज से 3 दिन तक, रविवार छोड़कर) और समय (सुबह, दोपहर या शाम) बताएं। बंद करने के लिए STOP लिखें।`,
-      ADDRESS_ISSUE: `नमस्ते, पते की समस्या के कारण आपका ${brand} ऑर्डर ${awb}${amountText} डिलीवर नहीं हो पाया। कृपया पूरा पता (मकान/फ्लैट नंबर, नज़दीकी लैंडमार्क और 6 अंकों का पिनकोड) भेजें। बंद करने के लिए STOP लिखें।`,
-      COD_NOT_READY: `नमस्ते, नकद उपलब्ध न होने के कारण आपका ${brand} ऑर्डर ${awb}${amountText} डिलीवर नहीं हुआ। क्या आप ऑनलाइन भुगतान (UPI लिंक) करना चाहते हैं या नई तारीख पर डिलीवरी चाहते हैं? बंद करने के लिए STOP लिखें।`,
-      CUSTOMER_REFUSED: `नमस्ते, कूरियर ने आपका ${brand} ऑर्डर ${awb}${amountText} अस्वीकृत दर्ज किया है। क्या आप दोबारा डिलीवरी चाहते हैं या इसे वापस (RTO) करना चाहते हैं? बंद करने के लिए STOP लिखें।`,
+      CUSTOMER_NOT_REACHABLE: `आपका ${brand} ऑर्डर ${awb}${amountText} डिलीवर नहीं हो पाया क्योंकि आपसे संपर्क नहीं हो सका। क्या आप नई डिलीवरी तारीख (आज से 3 दिन तक, रविवार छोड़कर) और समय (सुबह/दोपहर/शाम) चुनना चाहते हैं? बंद करने के लिए STOP लिखें।`,
+      FUTURE_DELIVERY_REQUESTED: `आपने अपना ${brand} ऑर्डर ${awb}${amountText} बाद में डिलीवर करने को कहा था। कृपया अपनी पसंदीदा तारीख (आज से 3 दिन तक, रविवार छोड़कर) और समय (सुबह, दोपहर या शाम) बताएं। बंद करने के लिए STOP लिखें।`,
+      ADDRESS_ISSUE: `पते की समस्या के कारण आपका ${brand} ऑर्डर ${awb}${amountText} डिलीवर नहीं हो पाया। कृपया पूरा पता (मकान/फ्लैट नंबर, नज़दीकी लैंडमार्क और 6 अंकों का पिनकोड) भेजें। बंद करने के लिए STOP लिखें।`,
+      COD_NOT_READY: `नकद उपलब्ध न होने के कारण आपका ${brand} ऑर्डर ${awb}${amountText} डिलीवर नहीं हुआ। क्या आप ऑनलाइन भुगतान (UPI लिंक) करना चाहते हैं या नई तारीख पर डिलीवरी चाहते हैं? बंद करने के लिए STOP लिखें।`,
+      CUSTOMER_REFUSED: `कूरियर ने आपका ${brand} ऑर्डर ${awb}${amountText} अस्वीकृत दर्ज किया है। क्या आप दोबारा डिलीवरी चाहते हैं या इसे वापस (RTO) करना चाहते हैं? बंद करने के लिए STOP लिखें।`,
     },
     ta: {
-      CUSTOMER_NOT_REACHABLE: `வணக்கம், உங்களைத் தொடர்பு கொள்ள முடியாததால் ${brand} ஆர்டர் ${awb}${amountText} டெலிவரி செய்யப்படவில்லை. புதிய தேதி (இன்றிலிருந்து 3 நாட்களுக்குள், ஞாயிறு இல்லை) மற்றும் நேரம் (காலை/மதியம்/மாலை) தேர்வு செய்யலாமா? நிறுத்த STOP என அனுப்பவும்.`,
-      FUTURE_DELIVERY_REQUESTED: `வணக்கம், உங்கள் ${brand} ஆர்டர் ${awb}${amountText} பின்னர் டெலிவரி செய்யக் கேட்டிருந்தீர்கள். விருப்பமான தேதி (இன்றிலிருந்து 3 நாட்களுக்குள், ஞாயிறு இல்லை) மற்றும் நேரத்தை (காலை, மதியம் அல்லது மாலை) தெரிவிக்கவும். நிறுத்த STOP என அனுப்பவும்.`,
-      ADDRESS_ISSUE: `வணக்கம், முகவரி சிக்கலால் உங்கள் ${brand} ஆர்டர் ${awb}${amountText} டெலிவரி செய்யப்படவில்லை. தயவுசெய்து முழு முகவரி (வீடு/பிளாட் எண், அடையாளம் மற்றும் 6 இலக்க பின்கோடு) அனுப்பவும். நிறுத்த STOP என அனுப்பவும்.`,
-      COD_NOT_READY: `வணக்கம், ரொக்கம் இல்லாததால் உங்கள் ${brand} ஆர்டர் ${awb}${amountText} டெலிவரி செய்யப்படவில்லை. ஆன்லைன் UPI கட்டண இணைப்பு வேண்டுமா அல்லது மறுமுயற்சி செய்யலாமா? நிறுத்த STOP என அனுப்பவும்.`,
-      CUSTOMER_REFUSED: `வணக்கம், உங்கள் ${brand} ஆர்டர் ${awb}${amountText} மறுக்கப்பட்டதாகக் குறிக்கப்பட்டுள்ளது. மறுமுயற்சி வேண்டுமா அல்லது ஆர்டரைத் திருப்பி அனுப்ப (RTO) உறுதிப்படுத்தலாமா? நிறுத்த STOP என அனுப்பவும்.`,
+      CUSTOMER_NOT_REACHABLE: `உங்களைத் தொடர்பு கொள்ள முடியாததால் ${brand} ஆர்டர் ${awb}${amountText} டெலிவரி செய்யப்படவில்லை. புதிய தேதி (இன்றிலிருந்து 3 நாட்களுக்குள், ஞாயிறு இல்லை) மற்றும் நேரம் (காலை/மதியம்/மாலை) தேர்வு செய்யலாமா? நிறுத்த STOP என அனுப்பவும்.`,
+      FUTURE_DELIVERY_REQUESTED: `உங்கள் ${brand} ஆர்டர் ${awb}${amountText} பின்னர் டெலிவரி செய்யக் கேட்டிருந்தீர்கள். விருப்பமான தேதி (இன்றிலிருந்து 3 நாட்களுக்குள், ஞாயிறு இல்லை) மற்றும் நேரத்தை (காலை, மதியம் அல்லது மாலை) தெரிவிக்கவும். நிறுத்த STOP என அனுப்பவும்.`,
+      ADDRESS_ISSUE: `முகவரி சிக்கலால் உங்கள் ${brand} ஆர்டர் ${awb}${amountText} டெலிவரி செய்யப்படவில்லை. தயவுசெய்து முழு முகவரி (வீடு/பிளாட் எண், அடையாளம் மற்றும் 6 இலக்க பின்கோடு) அனுப்பவும். நிறுத்த STOP என அனுப்பவும்.`,
+      COD_NOT_READY: `ரொக்கம் இல்லாததால் உங்கள் ${brand} ஆர்டர் ${awb}${amountText} டெலிவரி செய்யப்படவில்லை. ஆன்லைன் UPI கட்டண இணைப்பு வேண்டுமா அல்லது மறுமுயற்சி செய்யலாமா? நிறுத்த STOP என அனுப்பவும்.`,
+      CUSTOMER_REFUSED: `உங்கள் ${brand} ஆர்டர் ${awb}${amountText} மறுக்கப்பட்டதாகக் குறிக்கப்பட்டுள்ளது. மறுமுயற்சி வேண்டுமா அல்லது ஆர்டரைத் திருப்பி அனுப்ப (RTO) உறுதிப்படுத்தலாமா? நிறுத்த STOP என அனுப்பவும்.`,
     },
   };
 
   const raw = map[lang][rc] || map[lang].CUSTOMER_NOT_REACHABLE;
-  return enforceNoForbiddenPromises(raw, lang);
+  return enforceNoForbiddenPromises(greetings[lang][tone] + raw, lang);
 }
 
 export function buildReminderMessage(lang: Language, brand: string, awb: string): string {
@@ -691,7 +702,8 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
   const { c, brandConfig } = ctx;
   const now = ctx.now ?? new Date();
   const trimmed = text.trim();
-  const lang = ctx.preserveLanguage ? c.language : detectLanguage(trimmed, c.language);
+  const detected = ctx.preserveLanguage ? c.language : detectLanguage(trimmed, c.language);
+  const lang = selectBrandLanguage(detected, brandConfig, c.language);
   c.language = lang;
 
   // 1. GLOBAL SAFETY: STOP / Opt-out ALWAYS takes highest precedence.

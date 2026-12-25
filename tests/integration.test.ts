@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { NextRequest } from 'next/server';
+import { POST as startEvaluator } from '../src/app/api/eval/conversations/route';
+import { POST as messageEvaluator } from '../src/app/api/eval/conversations/[id]/messages/route';
+import { buildOpeningMessage } from '../src/lib/agent';
 import { MemoryStore, setStoreForTests } from '../src/lib/store';
 import { TmsClient, makeIdempotencyKey } from '../src/lib/tms-client';
 import {
@@ -349,6 +352,57 @@ test('Brand config allowed_actions restricts action without overriding STOP safe
   assert.equal(stopRes.messages.length, 0);
 });
 
+test('An incomplete TMS 2xx cannot confirm an unrelated write', async () => {
+  const awb = 'AUDIT_UNCONFIRMED_WRITE';
+  const paths: string[] = [];
+  const client = new TmsClient({
+    apiKey: 'audit-fixture',
+    maxRetries: 0,
+    sharedRateLimiter: null,
+    disableWaitForTests: true,
+    fetchImpl: async (input, init) => {
+      paths.push(`${init?.method} ${new URL(String(input)).pathname}`);
+      return Response.json(init?.method === 'POST' ? { awb } : { awb, status: 'NDR', payment_mode: 'COD', opted_out: false });
+    },
+  });
+  const results = await Promise.all([
+    client.scheduleReattempt(awb, { date: '2026-12-26', slot: 'afternoon' }),
+    client.switchToPrepaid(awb),
+    client.confirmRto(awb),
+    client.optOut(awb),
+  ]);
+  assert.deepEqual(results.map((result) => result.outcome), Array(4).fill('uncertain'));
+  assert.equal(paths.filter((path) => path === `GET /v1/shipments/${awb}`).length, 4);
+});
+
+test('Brand reply and reminder languages stay within the configured set', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const brand = 'Audit Brand';
+  await store.saveBrandConfig({ brand, tone: 'formal', allowed_actions: ['reattempt'], languages: ['en'] });
+  const now = new Date('2026-12-25T06:00:00Z');
+  const opening = await startConversationFromNdr(makeNdr({ brand, customer: { name: 'Synthetic', phone: '9876543210', preferred_language: 'hi' } }), { source: 'demo', now });
+  assert.equal(opening.caseRecord.language, 'en');
+  for (const lang of ['en', 'hinglish', 'hi', 'ta'] as const) {
+    const openings = (['friendly', 'formal', 'concise'] as const).map((tone) =>
+      buildOpeningMessage('CUSTOMER_NOT_REACHABLE', lang, { brand, awb: 'AUDIT_AWB', tone }));
+    assert.equal(new Set(openings).size, 3);
+    assert.ok(openings.every((text) => text.includes('AUDIT_AWB') && text.includes('STOP')));
+  }
+  const res = await handleCustomerMessage(opening.caseRecord.conversation_id, 'कल सुबह भेजिए', { now });
+  assert.equal(res.caseRecord.language, 'en');
+  assert.match(res.messages[0].text, /morning/i);
+  const stop = await handleCustomerMessage(opening.caseRecord.conversation_id, 'STOP', { now });
+  assert.equal(stop.caseRecord.status, 'OPTED_OUT');
+  assert.deepEqual(stop.messages, []);
+
+  const waiting = await startConversationFromNdr(makeNdr({ brand, customer: { name: 'Synthetic', phone: '8765432109', preferred_language: 'en' } }), { source: 'demo', now });
+  await store.saveBrandConfig({ brand, tone: 'formal', allowed_actions: ['reattempt'], languages: ['ta'] });
+  const reminder = await processCaseReminder(waiting.caseRecord.conversation_id, { now: new Date(now.getTime() + 3_600_000) });
+  assert.equal(reminder.action, 'sent_reminder');
+  assert.match(reminder.caseRecord!.messages.at(-1)!.text, /நினைவூட்டல்/);
+});
+
 test('Invalid Sunday date & unserviceable pincode are rejected before any TMS write', async () => {
   const store = new MemoryStore();
   setStoreForTests(store);
@@ -422,6 +476,83 @@ test('Eval flow helpers start from TMS and complete write-back before returning'
   const r2 = await handleCustomerMessage(started.conversation_id, 'Yes, correct', { tmsClientOverride: client });
   assert.equal(r2.caseRecord.status, 'RESOLVED_PREPAID');
   assert.equal(shipment.payment_mode, 'PREPAID_PENDING');
+});
+
+test('Evaluator HTTP handlers wait for TMS read-back after a lost response', { timeout: 8000 }, async (t) => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const oldFlag = process.env.ENABLE_EVAL_HOOKS;
+  t.after(() => {
+    if (oldFlag === undefined) delete process.env.ENABLE_EVAL_HOOKS;
+    else process.env.ENABLE_EVAL_HOOKS = oldFlag;
+  });
+  const ndr = makeNdr({ awb: 'AUDIT_LOST_RESPONSE', reason_code: 'COD_NOT_READY' });
+  const shipment = { awb: ndr.awb, status: 'NDR', payment_mode: 'COD' };
+  const readBack = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let writes = 0;
+
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/v1/ndr') return Response.json({ data: [ndr] });
+    if (url.pathname.endsWith('/payment-mode') && init?.method === 'POST') {
+      writes++;
+      assert.ok(new Headers(init.headers).has('Idempotency-Key'));
+      shipment.payment_mode = 'PREPAID_PENDING';
+      throw new TypeError('Synthetic response dropped after the write');
+    }
+    assert.equal(url.pathname, `/v1/shipments/${ndr.awb}`);
+    if (writes) {
+      readBack.resolve();
+      await release.promise;
+    }
+    return Response.json(shipment);
+  });
+  const request = (suffix: string, body: unknown) => new NextRequest(
+    `http://localhost/api/eval/conversations${suffix}`,
+    { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } },
+  );
+  const startBody = { awb: ndr.awb, tms_api_key: 'synthetic-audit-http-key' };
+  const context = (id: string) => ({ params: Promise.resolve({ id }) });
+  process.env.ENABLE_EVAL_HOOKS = 'false';
+  assert.equal((await startEvaluator(request('', startBody))).status, 403);
+  assert.equal((await messageEvaluator(request('/unknown/messages', { text: 'STOP' }), context('unknown'))).status, 403);
+
+  process.env.ENABLE_EVAL_HOOKS = 'true';
+  const started = await startEvaluator(request('', startBody));
+  assert.equal(started.status, 200);
+  assert.equal(started.headers.get('cache-control'), 'private, no-store');
+  const start = await started.json();
+  assert.deepEqual(Object.keys(start).sort(), ['conversation_id', 'messages']);
+  assert.deepEqual(Object.keys(start.messages[0]), ['text']);
+  const id = start.conversation_id as string;
+  const send = (text: string) => messageEvaluator(request(`/${id}/messages`, { text }), context(id));
+  assert.equal((await send('Can I pay online via UPI?')).status, 200);
+  assert.equal(writes, 0);
+
+  let replied = false;
+  const confirmation = send('Yes, correct').then((response) => {
+    replied = true;
+    return response;
+  });
+  try {
+    await Promise.race([readBack.promise, confirmation]);
+    assert.equal(replied, false);
+    assert.equal(writes, 1);
+  } finally {
+    release.resolve();
+  }
+  const response = await confirmation;
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  const result = await response.json();
+  assert.deepEqual(Object.keys(result), ['messages']);
+  assert.deepEqual(Object.keys(result.messages[0]), ['text']);
+  assert.equal(shipment.payment_mode, 'PREPAID_PENDING');
+  const record = await store.getCase(id);
+  assert.equal(record?.status, 'RESOLVED_PREPAID');
+  assert.ok(record?.timeline?.some((event) => event.event === 'TMS_WRITE_RECONCILED_CONFIRMED'));
+  assert.equal(writes, 1);
 });
 
 test('Shared atomic Redis rate limiter enforces per-key cap and Retry-After block', async () => {
@@ -534,9 +665,9 @@ test('Private address review is owner-only and non-cacheable, and only the revie
     apiKey: 'synthetic-address-test', sharedRateLimiter: null, disableWaitForTests: true,
     fetchImpl: async (url, init) => {
       if (String(url).includes('/pincodes/')) return Response.json({ valid: true, serviceable: !blockPin });
-      if (String(url).endsWith('/opt-out')) return Response.json({ opted_out: true });
+      if (String(url).endsWith('/opt-out')) return Response.json({ awb: c.awb, opted_out: true });
       if (init?.method === 'POST') writes.push(JSON.parse(String(init.body)));
-      return Response.json({ status: 'ADDRESS_UPDATED', address: writes.at(-1) });
+      return Response.json({ awb: c.awb, status: 'ADDRESS_UPDATED', address: writes.at(-1) });
     },
   });
   const send = (text: string, addressRevision?: string) => handleCustomerMessage(c.conversation_id, text, {
@@ -1223,7 +1354,10 @@ test('Multilingual cancellation intent & confirmation work in Hindi, Hinglish an
     apiKey: 'k_ml_cxl',
     disableWaitForTests: true,
     sharedRateLimiter: null,
-    fetchImpl: async () => new Response(JSON.stringify({ awb: 'DLV_ML', status: 'RTO_CONFIRMED' }), { status: 200 }),
+    fetchImpl: async (url) => {
+      const awb = new URL(String(url)).pathname.split('/')[3];
+      return Response.json({ awb, status: 'RTO_CONFIRMED' });
+    },
   });
 
   // Hinglish cancel + confirm

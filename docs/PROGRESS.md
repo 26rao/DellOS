@@ -2,6 +2,15 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Competition audit
+
+- Started from clean `main` at `4077764`. The discovery note at `docs/discovery.md` includes the users, workflow, scope, pilot targets, risks, STOP conflict and week-one measurement. Its A4 print was verified at two pages.
+- Reproduced an incomplete TMS success response being treated as a confirmed action. The client now verifies the shipment identity and requested state against the response or shipment read-back. An unverifiable result stays uncertain and goes to ops. An evaluator route regression loses a successful write response, holds read-back, and verifies the HTTP reply waits for reconciliation and records it after one POST.
+- Reproduced a reply switching to a disabled brand language. Openings, replies and reminders now honor the language setting, while incoming intents remain multilingual. Brand tones are distinct in the opening. Tests confirm the action allowlist and STOP precedence.
+- Typecheck and 46 tests passed in a disposable copy. The supplied 300-case evaluation returned 285 passes, zero failures and 15 STOP-policy conflicts. The model cost remains ₹0.00 because there are no runtime LLM calls. The ₹319.40 figure models infrastructure and hypothetical messages. The sandbox cannot measure cost per rescued shipment without final delivery data and actual billing.
+- The production build passed. Local production HTTP with disposable competition mock-TMS tenants verified all five writes, repeat booking prevention, two-page deduplication, two-session access, takeover and quiet STOP. A separate authenticated scheduler run verified cursor continuation, webhook replay deduplication, one reminder then handoff, and cancellation on reply or STOP.
+- At the start of this audit, public health reported session-scoped access, reachable Redis, evaluator hooks and both machine secrets. It reported neither the address protection key nor the scheduled polling key. Hosted address confirmation and actual QStash deliveries depend on that setup. The standalone judge rubric and tool manifest were unavailable. Exact G1, G2, bonus and tool-name compliance remains open.
+
 ## Correctness and judge release pass
 
 - Reviewed the deployed address implementation at `35eafa4` and confirmed public health reported no address key and no scheduler TMS key. This pass requires no new key or encryption format. The existing key still enables address correction.

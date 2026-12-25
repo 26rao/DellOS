@@ -22,6 +22,7 @@ import {
   msgRescheduleChangeHandoff,
   msgReviewAddress,
   normalizeLanguage,
+  selectBrandLanguage,
 } from './agent';
 import {
   enforceNoForbiddenPromises,
@@ -162,7 +163,7 @@ async function startConversationUnlocked(
 
   const brandCfg = await store.getBrandConfig(ndr.brand, opts.demoSessionId);
   const lang = normalizeLanguage(ndr.customer?.preferred_language, 'en');
-  const effectiveLang = brandCfg.languages.includes(lang) ? lang : (brandCfg.languages[0] || 'en');
+  const effectiveLang = selectBrandLanguage(lang, brandCfg);
   const tenant = opts.tmsApiKey ? hashApiKey(opts.tmsApiKey) : null;
   const phone = ndr.customer?.phone;
   const phoneBlocked = Boolean(phone?.replace(/\D/g, '')) && (
@@ -926,6 +927,8 @@ async function processCaseReminderUnlocked(conversationId: string, opts?: { now?
     return { action: 'handed_to_ops', caseRecord: c };
   }
 
+  const brandCfg = await store.getBrandConfig(c.brand, c.demo_session_id);
+  c.language = selectBrandLanguage(c.language, brandCfg);
   const reminderText = buildReminderMessage(c.language, c.brand, c.awb);
   addMessage(c, 'agent', reminderText, { type: 'reminder', reminder_no: 1 });
   c.reminder_sent = true;
