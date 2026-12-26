@@ -347,3 +347,29 @@ details[open] > .ops-chart-summary svg { transform: rotate(180deg); }
     animation: none !important;
   }
 }
+
+/* Operations surfaces share the same navigation, accent and motion tokens. */
+.ops-overview {
+  padding: .85rem;
+  border: 1px solid var(--ops-line);
+  border-top: 3px solid #0f766e;
+  border-radius: .9rem;
+  background: #f9fcfd;
+}
+.ops-nav-current {
+  border-color: #28515d;
+  background: #163343;
+  box-shadow: inset 3px 0 #5eead4;
+}
+.ops-brand-mark {
+  border-color: #5eead4;
+  background: #0f6667;
+}
+.queue-case, .queue-filter, .queue-view {
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+.queue-case[aria-pressed="true"] { box-shadow: inset 3px 0 #0f766e; }
+.case-evidence-tile { transition: background-color 160ms ease, border-color 160ms ease; }
+@media (prefers-reduced-motion: reduce) {
+  .queue-case, .queue-filter, .queue-view, .case-evidence-tile { transition: none; }
+}

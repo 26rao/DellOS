@@ -2,6 +2,13 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Workspace and judge flow correction
+
+- Started from clean `main` at `cc55f7d`. Public health reported both sandbox configuration keys present. A new disposable tenant opened successfully. A hosted two-page import fetched 10 cases. A blank key returned 401 and an invalid key had been flattened into 502. The import now identifies missing or rejected credentials, quota waits and incomplete pages. Retrying deduplicates completed intake.
+- Case-owner reads expose retained customer text with PII masking after authorization. The queue still uses safe summaries. The app explicitly labels absent originals. Payment follow-up reads the TMS shipment mode and describes `PREPAID_PENDING` as pending. Payment links are simulated and the mock exposes no verified receipt. Confirmed address corrections close the form. An identical correction makes no new write or reattempt.
+- Moved the recovery overview above the queue with a direct queue link and compact status styling across desktop and mobile. Chrome at desktop and 390px used a disposable loopback TMS to verify both transcript views, import retry, payment, address closure, queue priority, keyboard dismissal and reduced motion.
+- Four focused regressions, typecheck, all 56 tests and the production build passed. The supplied evaluation returned 285 passes, zero failures and 15 STOP-policy conflicts. The demonstrated gaps required context and data handling fixes within the deterministic engine.
+
 ## Sandbox creation and retry
 
 - Started from clean `main` at `b81b84f`. A fresh public creation returned 502 while direct mock-TMS tenant provisioning returned 500. Chrome confirmed the old form had no inline error and the timed toast was outside the modal.

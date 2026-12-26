@@ -238,6 +238,7 @@ export default function DeliveryExceptionsPage() {
   const [healthCheckedAt, setHealthCheckedAt] = useState<string | null>(null);
   const [brands, setBrands] = useState<BrandConfig[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedDetail, setSelectedDetail] = useState<SafeCase | null>(null);
   const [detailTab, setDetailTab] = useState<'conversation' | 'timeline' | 'details'>('conversation');
 
   const [loading, setLoading] = useState(true);
@@ -265,6 +266,7 @@ export default function DeliveryExceptionsPage() {
   const [showPollModal, setShowPollModal] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
+  const [pollPages, setPollPages] = useState(1);
 
   const [testReason, setTestReason] = useState('CUSTOMER_NOT_REACHABLE');
   const [testLang, setTestLang] = useState<Language>('en');
@@ -374,6 +376,7 @@ export default function DeliveryExceptionsPage() {
         setShowBrandModal(false);
         setShowCreateTestModal(false);
         setShowPollModal(false);
+        setPollApiKey('');
         setShowToolsMenu(false);
       }
     };
@@ -384,10 +387,22 @@ export default function DeliveryExceptionsPage() {
   const stageCounts = useMemo(() => computeRecoveryCounts(allCases), [allCases]);
   const issueBreakdown = useMemo(() => computeIssueBreakdown(allCases), [allCases]);
 
-  const selected = useMemo(
-    () => allCases.find((c) => c.conversation_id === selectedId) ?? null,
-    [allCases, selectedId],
-  );
+  const selectedSummary = allCases.find((c) => c.conversation_id === selectedId);
+  const summaryUpdatedAt = selectedSummary?.updated_at;
+  useEffect(() => {
+    if (!selectedId) return;
+    const controller = new AbortController();
+    void fetch(`/api/cases/${selectedId}`, { cache: 'no-store', signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const { case: detail } = await response.json() as { case: SafeCase };
+        if (!controller.signal.aborted) setSelectedDetail(detail);
+      })
+      .catch(() => { /* The case summary remains available if the transcript cannot be loaded. */ });
+    return () => controller.abort();
+  }, [selectedId, summaryUpdatedAt]);
+  const selected = selectedSummary && selectedDetail?.conversation_id === selectedSummary.conversation_id &&
+    selectedDetail.updated_at >= selectedSummary.updated_at ? selectedDetail : selectedSummary ?? null;
   const drawerRef = useDialogFocus<HTMLElement>(Boolean(selected && !wideWorkspace));
   const tmsResult = selected ? getTmsStatusSummary(selected) : null;
   const requiresAttention = selected ? needsCaseAttention(selected) : false;
@@ -496,7 +511,7 @@ export default function DeliveryExceptionsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           api_key: pollApiKey.trim() || undefined,
-          max_pages: 1,
+          max_pages: pollPages,
           per_page: 20,
         }),
       });
@@ -845,7 +860,7 @@ export default function DeliveryExceptionsPage() {
                 )}
                 {selected.tms_payment_link && (
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
-                    <div className="font-semibold">Prepaid link (sandbox)</div>
+                    <div className="font-semibold">Simulated payment link (sandbox)</div>
                     <code className="break-all font-mono text-[11px]">{selected.tms_payment_link}</code>
                   </div>
                 )}
@@ -1134,23 +1149,12 @@ export default function DeliveryExceptionsPage() {
             </div>
           )}
 
-          <div className={wideWorkspace && allCases.length > 0 ? 'ops-workbench' : 'min-w-0'}>
-            <ExceptionQueue cases={allCases} filters={queueFilters} changeFilters={changeFilters}
-              selectedId={selectedId} loading={loading} loadError={loadError} now={nowMs}
-              onOpen={openCase} onCreate={() => setShowCreateTestModal(true)} />
-            {wideWorkspace && allCases.length > 0 && (caseWorkspace ?? (
-              <section className="ops-surface case-workspace-placeholder" aria-labelledby="workspace-placeholder">
-                <div className="rounded-xl bg-blue-50 p-3 text-blue-700"><MessageSquare className="size-6" aria-hidden="true" /></div>
-                <h2 id="workspace-placeholder" className="text-base font-semibold text-slate-900">Choose a case</h2>
-                <p className="max-w-xs text-sm leading-relaxed text-slate-600">Open a shipment to review the customer’s reply, take over or verify a TMS update.</p>
-              </section>
-            ))}
-          </div>
-          {(!wideWorkspace || !allCases.length) && caseWorkspace}
-
-          <section aria-labelledby="metrics-heading" className="space-y-2.5">
-            <h2 id="metrics-heading" className="text-sm font-semibold text-slate-900">Workspace totals</h2>
-            <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+          <section aria-labelledby="metrics-heading" className="ops-overview space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="metrics-heading" className="text-sm font-semibold text-slate-900">Recovery overview</h2>
+              <a href="#queue-title" className="ops-link text-xs font-semibold">Go to case queue</a>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
             <KpiCard
               label="Simulated outreach"
               value={
@@ -1225,6 +1229,20 @@ export default function DeliveryExceptionsPage() {
               </div>
             </details>
           )}
+          <div className={wideWorkspace && allCases.length > 0 ? 'ops-workbench' : 'min-w-0'}>
+            <ExceptionQueue cases={allCases} filters={queueFilters} changeFilters={changeFilters}
+              selectedId={selectedId} loading={loading} loadError={loadError} now={nowMs}
+              onOpen={openCase} onCreate={() => setShowCreateTestModal(true)} />
+            {wideWorkspace && allCases.length > 0 && (caseWorkspace ?? (
+              <section className="ops-surface case-workspace-placeholder" aria-labelledby="workspace-placeholder">
+                <div className="rounded-xl bg-blue-50 p-3 text-blue-700"><MessageSquare className="size-6" aria-hidden="true" /></div>
+                <h2 id="workspace-placeholder" className="text-base font-semibold text-slate-900">Choose a case</h2>
+                <p className="max-w-xs text-sm leading-relaxed text-slate-600">Open a shipment to review the customer’s reply, take over or verify a TMS update.</p>
+              </section>
+            ))}
+          </div>
+          {(!wideWorkspace || !allCases.length) && caseWorkspace}
+
         </main>
       </div>
 
@@ -1274,24 +1292,34 @@ export default function DeliveryExceptionsPage() {
 
       {/* Fetch from TMS Modal */}
       {showPollModal && (
-        <Modal title="Fetch open NDRs from TMS" onClose={() => setShowPollModal(false)}>
+        <Modal title="Fetch open NDRs from TMS" onClose={() => { setShowPollModal(false); setPollApiKey(''); setPollError(null); }} closeDisabled={busy}>
           <div className="space-y-3 text-xs">
             <p className="text-slate-600">
-              Imports open NDRs from <code className="font-mono">GET /v1/ndr?status=open</code> with pagination, rate limiting (30 req/min/key), and duplicate prevention.
+              Use a disposable key issued by the mock TMS tenant. Imported cases belong to this browser session. A retry keeps cases already imported.
             </p>
             <label className="block">
               <span className="font-medium text-slate-700">TMS API key</span>
               <input
                 type="password"
                 value={pollApiKey}
-                onChange={(e) => setPollApiKey(e.target.value)}
+                onChange={(e) => { setPollApiKey(e.target.value); setPollError(null); }}
+                disabled={busy}
                 placeholder="Disposable sandbox key"
                 autoComplete="off"
                 className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono"
               />
             </label>
+            <label className="block">
+              <span className="font-medium text-slate-700">Pages to fetch</span>
+              <select className="ops-field mt-1 w-full" value={pollPages} disabled={busy} onChange={(e) => setPollPages(Number(e.target.value))}>
+                <option value={1}>1 page · up to 20 cases</option>
+                <option value={2}>2 pages · up to 40 cases</option>
+                <option value={5}>5 pages · up to 100 cases</option>
+              </select>
+            </label>
+            {busy && <p role="status">Reading open cases from the mock TMS…</p>}
             {pollError && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800">
+              <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800">
                 {pollError}
               </div>
             )}
@@ -1300,7 +1328,7 @@ export default function DeliveryExceptionsPage() {
               onClick={() => void handlePollTms()}
               className="w-full rounded-lg bg-slate-900 py-2 font-medium text-white hover:bg-slate-800 disabled:opacity-50"
             >
-              {busy ? 'Fetching from TMS…' : 'Fetch open NDRs'}
+              {busy ? 'Fetching from TMS…' : pollError ? 'Retry import' : 'Fetch open NDRs'}
             </button>
           </div>
         </Modal>
@@ -1491,7 +1519,7 @@ function KpiCard({
             : 'bg-slate-100 ring-slate-200';
   return (
     <div
-      className={`dellos-card flex items-center justify-between gap-3 rounded-xl border border-slate-200/90 border-l-[3px] bg-white px-3.5 py-2.5 transition motion-safe:duration-200 hover:-translate-y-px hover:border-slate-300 ${accentBorder}`}
+      className={`dellos-card flex items-center justify-between gap-2 rounded-xl border border-slate-200/90 border-l-[3px] bg-white px-3 py-2.5 transition motion-safe:duration-200 motion-safe:hover:-translate-y-px hover:border-slate-300 ${accentBorder}`}
     >
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
@@ -1505,12 +1533,12 @@ function KpiCard({
             <Info className="h-3 w-3" />
           </button>
         </div>
-        <div className={`mt-0.5 text-xl font-bold leading-tight tracking-tight tabular-nums ${muted ? 'text-slate-500' : 'text-[#0f1f3d]'}`}>
+        <div className={`mt-0.5 break-words text-lg font-bold leading-tight tracking-tight tabular-nums sm:text-xl ${muted ? 'text-slate-500' : 'text-[#0f1f3d]'}`}>
           {value}
         </div>
         <div className="mt-0.5 text-[11px] text-slate-500">{meta}</div>
       </div>
-      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1 ${iconWell}`}>
+      <span aria-hidden="true" className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1 xl:flex ${iconWell}`}>
         {icon}
       </span>
     </div>

@@ -13,15 +13,19 @@ Use Node 24 and npm. Install dependencies with `npm ci`, copy `.env.example` to 
 
 If the mock TMS cannot provision an isolated tenant, the form keeps the error visible and offers **Retry creation**. The forms retain the same request ID across retries in the browser tab. If shipment creation itself is uncertain, **Check previous attempt** can recover a case saved to the queue. DellOS does not resend an uncertain shipment creation.
 
-Customer chat keeps the transcript and composer tied to the selected case, including when a previous request is still in flight. The chat opens at the latest message and uses the same status colors and labels as the operations console.
+Customer chat keeps the transcript and composer tied to the selected case, including when a previous request is still in flight. The chat opens at the latest message and uses the same status colors and labels as the operations console. The owning session can see retained message text with PII redacted. Historical messages without an original are labeled unavailable. The case queue shows summaries.
 
 The case panel labels the courier's reported issue and any recorded customer dispute. It shows customer confirmation and resolution source when the activity supports them. **Shipment details** shows case age and the time from the reported failed attempt to the first simulated message, measured against the 30-minute pilot target. The target is unavailable when the attempt timestamp is missing or unreliable. Simulated outreach measures a sandbox event.
+
+A confirmed prepaid write records the payment mode. Sandbox links are labeled simulated. Payment follow-up checks the TMS mode, and receipt verification stays unavailable under the mock contract. A confirmed address correction closes the form. Customers confirm a reattempt separately if they want one.
+
+**Fetch from TMS** takes a disposable mock-TMS tenant key. It reports rejected credentials, quota waits, incomplete pages and retryable import failures. Import up to five pages from the same sandbox key. Retrying deduplicates records already imported in that session.
 
 Reattempt dates use Indian Standard Time and the client window of today through three days ahead, excluding Sundays. The agent accepts ISO dates, day-first dates such as `28-12-26` or `28/12/2026`, an ordinal that uniquely identifies a date in the window, and common relative phrases. Unclear choices need clarification. Clock times can suggest a broad slot and never guarantee a precise arrival time.
 
 **Send reminder** is available only when the first follow-up is due and the customer has yet to reply. After one reminder, the next eligible action is ops handoff at its due time. The case workspace shows the reason when an action is disabled. Replies, STOP, takeover and closed cases end or suspend this automation.
 
-Search, filters and sorting run across the full browser-scoped case list before it is divided into pages. Actionable cases lead the active queue even when it is sorted by recency. The **Latest TMS write** and **Final delivery** fields show separate evidence.
+The compact recovery overview sits above the queue. Search, filters and sorting run across the full browser-scoped case list before it is divided into pages. Actionable cases lead the active queue even when it is sorted by recency. The **Latest TMS write** and **Final delivery** fields show separate evidence.
 
 The [public demo](https://dellos-ndr-rescue.vercel.app/) is intended for judge access without login. The `/api/health` endpoint reports session scoping, Redis reachability, and whether address protection and scheduler intake are configured. Verify workflow outcomes separately with disposable cases.
 
