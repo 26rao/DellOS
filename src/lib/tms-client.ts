@@ -433,7 +433,7 @@ export class TmsClient {
   }
 
   async createSandboxNdr(body: { reason_code: string; language?: string; customer_name?: string }): Promise<TmsNdrEvent> {
-    const { data } = await this.requestJson<TmsNdrEvent>('POST', '/v1/sandbox/ndr', { body });
+    const { data } = await this.requestJson<TmsNdrEvent>('POST', '/v1/sandbox/ndr', { body, singleAttempt: true });
     return data;
   }
 
@@ -612,6 +612,10 @@ export async function createSandboxTenant(name = 'dellos-ndr-rescue', baseUrl?: 
     body: JSON.stringify({ name }),
     signal: AbortSignal.timeout(8000),
   });
-  if (!res.ok) throw new Error(`Failed to create sandbox tenant: HTTP ${res.status}`);
-  return (await res.json()) as { tenant_id: string; api_key: string; ndr_events: number };
+  if (!res.ok) throw new TmsApiError('Mock TMS tenant provisioning failed.', res.status);
+  const data = (await res.json()) as { tenant_id: string; api_key: string; ndr_events: number } | null;
+  if (typeof data?.api_key !== 'string' || !data.api_key.trim()) {
+    throw new TmsApiError('Mock TMS did not provide a sandbox credential.', 502);
+  }
+  return data;
 }

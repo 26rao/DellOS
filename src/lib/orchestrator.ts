@@ -127,6 +127,7 @@ async function withLock<T>(name: string, action: () => Promise<T>): Promise<T> {
 type StartOptions = {
   source: ConversationCase['source'];
   demoSessionId?: string;
+  conversationId?: string;
   tmsApiKey?: string;
   now?: Date;
   skipIfExists?: boolean;
@@ -179,7 +180,7 @@ async function startConversationUnlocked(
   const reminderDue = new Date(now.getTime() + cfg.reminderDelayMinutes * 60 * 1000).toISOString();
 
   const c: ConversationCase = {
-    conversation_id: newId('conv') + crypto.randomBytes(10).toString('hex'),
+    conversation_id: opts.conversationId ?? newId('conv') + crypto.randomBytes(10).toString('hex'),
     demo_session_id: opts.demoSessionId,
     ndr_id: ndr.ndr_id,
     awb: ndr.awb,

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
+import { POST as createSandboxCase } from '../src/app/api/tms/sandbox-ndr/route';
 import { POST as startEvaluator } from '../src/app/api/eval/conversations/route';
 import { POST as messageEvaluator } from '../src/app/api/eval/conversations/[id]/messages/route';
 import { buildOpeningMessage } from '../src/lib/agent';
@@ -1650,4 +1651,99 @@ test('Hesitation and competing actions never confirm a pending write across loca
     if (reply.caseRecord.tms_action_confirmed && !unsafe.includes(language)) unsafe.push(language);
   }
   assert.deepEqual({ unsafe, attempted }, { unsafe: [], attempted: [] });
+});
+
+
+test('Sandbox creation retries provisioning safely and replays a saved case for the same session', { timeout: 8000 }, async (t) => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  t.mock.method(store, 'takeRateSlot', async () => true);
+  const opening = Promise.withResolvers<void>();
+  const continueCreate = Promise.withResolvers<void>();
+  const requestKey = randomUUID();
+  const syntheticTenantKey = 'fixture-only-tenant-key';
+  let tenants = 0;
+  let writes = 0;
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/v1/sandbox/tenants') {
+      tenants++;
+      assert.equal(new Headers(init?.headers).has('authorization'), false);
+      return tenants === 1 ? Response.json({ error: { code: 'INTERNAL' } }, { status: 500 })
+        : Response.json({ api_key: syntheticTenantKey });
+    }
+    assert.equal(url.pathname, '/v1/sandbox/ndr');
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + syntheticTenantKey);
+    writes++;
+    opening.resolve();
+    await continueCreate.promise;
+    return Response.json(makeNdr({ awb: 'SYNTHETIC_RETRY_AWB' }), { status: 201 });
+  });
+  const send = (cookie?: string) => createSandboxCase(new NextRequest('http://localhost/api/tms/sandbox-ndr', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestKey, ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify({ reason_code: 'CUSTOMER_NOT_REACHABLE', language: 'en', customer_name: 'Synthetic fixture' }),
+  }));
+  const setup = await send();
+  assert.equal(setup.status, 428);
+  assert.equal(tenants, 0);
+  const cookie = setup.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie);
+
+  const failed = await send(cookie);
+  assert.equal(failed.status, 502);
+  const error = await failed.json();
+  assert.equal(error.code, 'sandbox_tenant_unavailable');
+  assert.match(error.error, /No test case was created/);
+  assert.equal(writes, 0);
+
+  const pending = send(cookie);
+  await opening.promise;
+  try {
+    const duplicate = await send(cookie);
+    assert.equal(duplicate.status, 409);
+    assert.equal((await duplicate.json()).code, 'sandbox_creation_pending');
+  } finally {
+    continueCreate.resolve();
+  }
+  const first = await pending;
+  assert.equal(first.status, 201);
+  const created = await first.json();
+  const replay = await send(cookie);
+  assert.equal(replay.status, 201);
+  assert.equal((await replay.json()).case.conversation_id, created.case.conversation_id);
+  assert.equal((await store.listCases()).length, 1);
+  assert.equal(tenants, 2);
+  assert.equal(writes, 1);
+  assert.ok(!JSON.stringify(created).includes(syntheticTenantKey));
+  const foreign = await getOpsCase(new NextRequest('http://localhost/', {
+    headers: { cookie: `dellos_demo_session=${'b'.repeat(48)}` },
+  }), { params: Promise.resolve({ id: created.case.conversation_id }) });
+  assert.equal(foreign.status, 404);
+});
+
+test('An uncertain sandbox case write is sent only once and retained as unconfirmed', async (t) => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  t.mock.method(store, 'takeRateSlot', async () => true);
+  const requestKey = randomUUID();
+  let attempts = 0;
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    if (new URL(input).pathname === '/v1/sandbox/tenants') return Response.json({ api_key: 'synthetic-uncertain-tenant' });
+    attempts++;
+    throw new TypeError('Synthetic response lost after create');
+  });
+  const send = () => createSandboxCase(new NextRequest('http://localhost/api/tms/sandbox-ndr', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': requestKey, cookie: `dellos_demo_session=${'c'.repeat(48)}` },
+    body: '{}',
+  }));
+  const first = await send();
+  assert.equal(first.status, 502);
+  assert.equal((await first.json()).code, 'sandbox_creation_unconfirmed');
+  const checked = await send();
+  assert.equal(checked.status, 409);
+  assert.equal((await checked.json()).code, 'sandbox_creation_unconfirmed');
+  assert.equal(attempts, 1);
+  assert.equal((await store.listCases()).length, 0);
 });
