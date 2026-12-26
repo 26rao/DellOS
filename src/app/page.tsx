@@ -35,9 +35,9 @@ import {
 import { IssuesDonutCard, RecoveryFlowHero } from '@/components/RecoveryHero';
 import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/components/case-status';
 import { ExceptionQueue, nextCaseStep } from '@/components/exception-queue';
-import { needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
+import { getCaseCities, needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
 import { useSandboxCreate } from '@/lib/use-sandbox-create';
-import { getReminderAction } from '@/lib/reminder-policy';
+import { describeReminder, getReminderAction } from '@/lib/reminder-policy';
 import { outreachEvidence, requestEvidence, resolutionSource } from '@/lib/case-evidence';
 
 type SafeCase = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
@@ -63,7 +63,7 @@ interface HealthInfo {
 }
 
 const initialQueue: QueueFilters = {
-  view: 'active', sort: 'priority', query: '', issue: '', language: '', brand: '', stage: null,
+  view: 'active', sort: 'priority', query: '', issue: '', language: '', brand: '', city: '', stage: null,
 };
 const workspaceMedia = '(min-width: 1280px)';
 const subscribeWorkspace = (callback: () => void) => {
@@ -214,21 +214,6 @@ function fmtClock(iso: string) {
   } catch {
     return iso;
   }
-}
-
-function reminderUnavailable(reason?: string, dueAt?: string): string {
-  if (reason === 'terminal_status_HANDED_TO_OPS') return 'This case was handed to ops.';
-  if (reason?.startsWith('terminal_status_')) return 'This case is closed. Reminders have ended.';
-  if (reason === 'opted_out') return 'Customer opted out. Reminders are blocked.';
-  if (reason === 'human_takeover') return 'Reminders are paused during human takeover.';
-  if (reason === 'customer_replied') return 'Customer replied. Follow-up timers were cancelled.';
-  if (!dueAt) return 'No automated follow-up is scheduled.';
-  const time = new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
-  }).format(new Date(dueAt));
-  return reason === 'handoff_not_due'
-    ? `Reminder already sent. Handoff is due ${time} IST.`
-    : `Reminder is due ${time} IST.`;
 }
 
 export default function DeliveryExceptionsPage() {
@@ -386,6 +371,13 @@ export default function DeliveryExceptionsPage() {
 
   const stageCounts = useMemo(() => computeRecoveryCounts(allCases), [allCases]);
   const issueBreakdown = useMemo(() => computeIssueBreakdown(allCases), [allCases]);
+  const attentionCount = useMemo(() => allCases.filter(needsCaseAttention).length, [allCases]);
+  const activeCities = useMemo(() => getCaseCities(allCases).filter((city) => city.active > 0)
+    .sort((a, b) => b.active - a.active || a.label.localeCompare(b.label)).slice(0, 4), [allCases]);
+  const openQueue = (filters: Partial<QueueFilters>) => {
+    setQueueFilters({ ...initialQueue, ...filters });
+    document.getElementById('queue-title')?.focus();
+  };
 
   const selectedSummary = allCases.find((c) => c.conversation_id === selectedId);
   const summaryUpdatedAt = selectedSummary?.updated_at;
@@ -411,7 +403,20 @@ export default function DeliveryExceptionsPage() {
   const customerConfirmation = selected ? deriveConfirmationLabel(selected) : null;
   const operatorText = selected ? operatorDrafts[selected.conversation_id] || '' : '';
   const reminder = selected ? getReminderAction(selected, nowMs) : null;
-  const reminderNote = reminder?.action === 'skipped' ? reminderUnavailable(reminder.reason, reminder.dueAt) : null;
+  const reminderNote = reminder ? describeReminder(reminder, nowMs) : null;
+  const reminderDeadline = reminder?.action === 'skipped' ? reminder.dueAt : undefined;
+  useEffect(() => {
+    if (!reminderDeadline) return;
+    const dueAt = Date.parse(reminderDeadline);
+    let timer: number | undefined;
+    const tick = () => {
+      const now = Date.now();
+      setNowMs(now);
+      if (dueAt > now) timer = window.setTimeout(tick, Math.min(1000, dueAt - now));
+    };
+    tick();
+    return () => window.clearTimeout(timer);
+  }, [reminderDeadline]);
 
   const conversationLog = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -477,9 +482,10 @@ export default function DeliveryExceptionsPage() {
       if (!res.ok) throw new Error(data.error || 'Could not update the reminder.');
       if (data.action === 'sent_reminder') notify('ok', 'Reminder sent (1 of 1 allowed).');
       else if (data.action === 'handed_to_ops') notify('ok', 'Reminder limit reached — case handed to ops.');
-      else notify('err', reminderUnavailable(data.reason, data.reason?.endsWith('_not_due')
-        ? (data.case?.reminder_sent ? data.case.handoff_due_at : data.case?.reminder_due_at) ?? undefined
-        : undefined));
+      else {
+        const refreshed = data.case ? getReminderAction(data.case, Date.now()) : null;
+        notify('err', refreshed?.action === 'skipped' ? describeReminder(refreshed, Date.now()) : 'Follow-up is unavailable. Refresh the case and try again.');
+      }
       await fetchAll(false);
     } catch (error) {
       notify('err', error instanceof Error ? error.message : 'Could not update the reminder.');
@@ -1229,6 +1235,36 @@ export default function DeliveryExceptionsPage() {
               </div>
             </details>
           )}
+          {!loading && allCases.length > 0 && (
+            <div className="ops-triage-grid">
+              <section aria-labelledby="attention-heading" className="ops-triage-panel ops-triage-attention">
+                <div className="min-w-0">
+                  <h2 id="attention-heading"><AlertTriangle className="size-4" aria-hidden="true" /> Needs attention</h2>
+                  <p>{attentionCount ? `${attentionCount} ${attentionCount === 1 ? 'case needs' : 'cases need'} ops review` : 'No active cases need ops review'}</p>
+                </div>
+                {attentionCount > 0 && <button type="button" className="queue-filter"
+                  aria-pressed={queueFilters.view === 'attention'} onClick={() => openQueue({ view: 'attention' })}>Review cases</button>}
+              </section>
+              <section aria-labelledby="city-heading" className="ops-triage-panel ops-triage-cities">
+                <div className="min-w-0">
+                  <h2 id="city-heading">Cases by city</h2>
+                  <p>{activeCities.length > 0 ? 'Active queue' : 'No active cases with a recorded city'}</p>
+                </div>
+                {activeCities.length > 0 && (
+                  <div role="group" aria-label="Open active cases by city" className="ops-city-list">
+                    {activeCities.map(({ key, label, active }) => (
+                      <button type="button" key={key} className="queue-filter"
+                        aria-pressed={queueFilters.view === 'active' && queueFilters.city === key}
+                        onClick={() => openQueue({ city: key })}>
+                        {label} <span>{active}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
           <div className={wideWorkspace && allCases.length > 0 ? 'ops-workbench' : 'min-w-0'}>
             <ExceptionQueue cases={allCases} filters={queueFilters} changeFilters={changeFilters}
               selectedId={selectedId} loading={loading} loadError={loadError} now={nowMs}
@@ -1251,7 +1287,7 @@ export default function DeliveryExceptionsPage() {
         <Modal title="Create test case (TMS sandbox)" onClose={() => setShowCreateTestModal(false)} closeDisabled={sandboxCreate.creating}>
           <div className="space-y-3 text-xs">
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
-              The mock TMS creates new test cases under Wakefit. To try other brands, import existing cases from a sandbox tenant.
+              The mock TMS assigns Wakefit and the shipment city. Import cases from a disposable tenant to work with other recorded cities or brands.
             </div>
             <fieldset className="space-y-3" disabled={sandboxCreate.creating || sandboxCreate.failure?.check}>
               <label className="block">

@@ -22,8 +22,9 @@ import {
 } from '../src/lib/orchestrator';
 import { safeTokenEqual } from '../src/lib/auth';
 import { computeIssueBreakdown, computeRecoveryCounts, matchesRecoveryStage } from '../src/lib/stages';
-import { getCaseQueue, type QueueFilters } from '../src/lib/work-queue';
+import { getCaseCities, getCaseQueue, type QueueFilters } from '../src/lib/work-queue';
 import { outreachEvidence, requestEvidence, resolutionSource } from '../src/lib/case-evidence';
+import { describeReminder, getReminderAction } from '../src/lib/reminder-policy';
 import { getDemoSession } from '../src/lib/demo-session';
 import { AddressDataUnavailableError, decodeCase, encodeCase } from '../src/lib/address-protection';
 import { GET as getAddressReview } from '../src/app/api/cases/[id]/address-review/route';
@@ -73,7 +74,7 @@ test('Active queue keeps actionable cases ahead of routine work and keeps termin
     row('UNCERTAIN', 'ACTION_UNCERTAIN', '2026-12-24T01:00:00Z'),
   ];
   const now = Date.parse('2026-12-24T06:00:00Z');
-  const filters: QueueFilters = { view: 'active', sort: 'recent', query: '', issue: '', language: '', brand: '', stage: null };
+  const filters: QueueFilters = { view: 'active', sort: 'recent', query: '', issue: '', language: '', brand: '', city: '', stage: null };
   assert.deepEqual(getCaseQueue(cases, filters, now).map((c) => c.awb), ['TAKEOVER', 'UNCERTAIN', 'WAITING']);
   assert.deepEqual(getCaseQueue(cases, { ...filters, view: 'history' }, now).map((c) => c.awb), ['CLOSED', 'STOPPED']);
   assert.deepEqual(getCaseQueue(cases, { ...filters, view: 'attention', query: 'uncertain' }, now).map((c) => c.awb), ['UNCERTAIN']);
@@ -1859,4 +1860,62 @@ test('Browser polling distinguishes missing credentials, rejected keys and malfo
   const retried = await send(options);
   assert.deepEqual(await retried.json(), { fetched: 2, created: 1, deduplicated: 1 });
   assert.deepEqual(pages, [1, 2, 1, 2]);
+});
+
+
+test('Reminder wording and eligibility switch at the due time without permitting a second reminder', async () => {
+  setStoreForTests(new MemoryStore());
+  const start = new Date('2026-12-24T08:00:00Z');
+  const { caseRecord } = await startConversationFromNdr(makeNdr(), { source: 'demo', now: start });
+  const due = Date.parse(caseRecord.reminder_due_at!);
+  const before = getReminderAction(caseRecord, due - 75_000);
+  assert.equal(before.action, 'skipped');
+  assert.match(describeReminder(before, due - 75_000), /available in 1m 15s .*IST/);
+  assert.equal(getReminderAction(caseRecord, due - 1).action, 'skipped');
+  const ready = getReminderAction(caseRecord, due);
+  assert.equal(ready.action, 'sent_reminder');
+  assert.match(describeReminder(ready, due), /single reminder/);
+  const following = { ...caseRecord, reminder_sent: true, handoff_due_at: new Date(due + 120_000).toISOString() };
+  const wait = getReminderAction(following, due + 60_000);
+  assert.equal(wait.action, 'skipped');
+  assert.match(describeReminder(wait, due + 60_000), /Reminder sent. Handoff in 1m 0s/);
+  assert.equal(getReminderAction(following, due + 120_000).action, 'handed_to_ops');
+  const actedAt = due + 120_000;
+  for (const [data, expected] of [
+    [{ opted_out: true }, /opted out/i],
+    [{ status: 'RESOLVED_REATTEMPT' }, /closed/i],
+    [{ status: 'HANDED_TO_OPS' }, /handed to ops/i],
+    [{ human_takeover: true }, /paused during human takeover/i],
+    [{ messages: [{ id: 'fixture', role: 'customer', text: 'Thanks.', at: start.toISOString() }] }, /Customer replied/i],
+  ] as const) {
+    const candidate = { ...caseRecord, ...data } as ConversationCase;
+    const eligibility = getReminderAction(candidate, actedAt);
+    assert.equal(eligibility.action, 'skipped');
+    assert.match(describeReminder(eligibility, actedAt), expected);
+  }
+});
+
+test('Recorded city counts match an exact city filter across active and historical cases', async () => {
+  setStoreForTests(new MemoryStore());
+  async function row(awb: string, city: string, status?: ConversationCase['status']) {
+    const { caseRecord } = await startConversationFromNdr(makeNdr({
+      awb, address: { ...makeNdr().address, city },
+    }), { source: 'demo' });
+    return { ...caseRecord, status: status ?? caseRecord.status };
+  }
+  const rows = [
+    await row('BLR1', 'Bengaluru'),
+    await row('BLR2', '  bengaluru ', 'NEEDS_ATTENTION'),
+    await row('BLR3', 'Bengaluru', 'RESOLVED_ADDRESS'),
+    await row('BOM1', 'Mumbai'),
+    await row('UNKNOWN1', ''),
+  ];
+  const filters: QueueFilters = { view: 'active', sort: 'priority', query: '', issue: '', language: '', brand: '', city: 'bengaluru', stage: null };
+  assert.deepEqual(getCaseCities(rows), [
+    { key: 'bengaluru', label: 'Bengaluru', active: 2 },
+    { key: 'mumbai', label: 'Mumbai', active: 1 },
+  ]);
+  assert.deepEqual(getCaseQueue(rows, filters, Date.now()).map((r) => r.awb), ['BLR2', 'BLR1']);
+  assert.deepEqual(getCaseQueue(rows, { ...filters, view: 'history' }, Date.now()).map((r) => r.awb), ['BLR3']);
+  assert.deepEqual(getCaseQueue(rows, { ...filters, view: 'attention' }, Date.now()).map((r) => r.awb), ['BLR2']);
 });

@@ -373,3 +373,39 @@ details[open] > .ops-chart-summary svg { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) {
   .queue-case, .queue-filter, .queue-view, .case-evidence-tile { transition: none; }
 }
+
+.ops-triage-grid {
+  display: grid;
+  gap: .65rem;
+}
+.ops-triage-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .55rem .75rem;
+  min-width: 0;
+  padding: .7rem .85rem;
+  border: 1px solid var(--ops-line);
+  border-radius: .85rem;
+  background: #fff;
+}
+.ops-triage-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  color: #10213b;
+  font-size: .8rem;
+  font-weight: 700;
+}
+.ops-triage-panel p { color: #475569; font-size: .68rem; }
+.ops-triage-attention { border-inline-start: 3px solid #b45309; background: #fffcf5; }
+.ops-triage-attention h2 svg { color: #92400e; }
+.ops-triage-cities { border-inline-start: 3px solid #0f766e; }
+.ops-city-list { display: flex; flex-wrap: wrap; gap: .35rem; min-width: 0; }
+.ops-city-list button { overflow-wrap: anywhere; }
+.ops-triage-grid button:focus-visible { outline-offset: 3px; }
+#queue-title:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
+@media (min-width: 1024px) {
+  .ops-triage-grid { grid-template-columns: minmax(15rem, .72fr) minmax(0, 1.28fr); }
+}

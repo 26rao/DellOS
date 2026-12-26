@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, CircleAlert, ClipboardList, Inbox, Plus, Search, SlidersHorizontal } from 'lucide-react';
 import type { ConversationCase } from '@/lib/types';
-import { awaitingFirstOutreach, getCaseQueue, isCaseHistory, isCaseWaiting, needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
+import { awaitingFirstOutreach, getCaseCities, getCaseQueue, isCaseHistory, isCaseWaiting, needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
 import { RECOVERY_STAGES } from '@/lib/stages';
 import { outreachEvidence } from '@/lib/case-evidence';
 import { LANG_LABELS, REASON_LABELS, STATUS_META } from './case-status';
@@ -50,13 +50,14 @@ export function ExceptionQueue({
     waiting: cases.filter(isCaseWaiting).length,
   }), [cases]);
   const history = filters.view === 'history';
+  const cities = useMemo(() => getCaseCities(cases), [cases]);
   const brands = useMemo(() => [...new Set(cases.map((c) => c.brand))].sort(), [cases]);
   const pages = Math.max(1, Math.ceil(visible.length / pageSize));
   const page = Math.min(pages, cursor.key === filterKey ? cursor.page : 1);
   const start = (page - 1) * pageSize;
   const matching = visible.slice(start, start + pageSize);
-  const hasFilters = Boolean(filters.query.trim() || filters.issue || filters.language || filters.brand || filters.stage || filters.view === 'attention' || filters.view === 'waiting' || filters.sort !== 'priority');
-  const reset = () => changeFilters({ query: '', issue: '', language: '', brand: '', stage: null, sort: 'priority', view: history ? 'history' : 'active' });
+  const hasFilters = Boolean(filters.query.trim() || filters.issue || filters.language || filters.brand || filters.city || filters.stage || filters.view === 'attention' || filters.view === 'waiting' || filters.sort !== 'priority');
+  const reset = () => changeFilters({ query: '', issue: '', language: '', brand: '', city: '', stage: null, sort: 'priority', view: history ? 'history' : 'active' });
   const switchView = (view: QueueFilters['view']) => changeFilters({ view, stage: null });
   const stageLabel = RECOVERY_STAGES.find((stage) => stage.key === filters.stage)?.label;
 
@@ -114,6 +115,12 @@ export function ExceptionQueue({
               <option value="">All brands</option>
               {brands.map((brand) => <option key={brand}>{brand}</option>)}
             </select>
+            {cities.length > 0 && (
+              <select value={filters.city} onChange={(e) => changeFilters({ city: e.target.value })} aria-label="Filter by city" className="ops-field">
+                <option value="">All cities</option>
+                {cities.map((city) => <option key={city.key} value={city.key}>{city.label}</option>)}
+              </select>
+            )}
             {hasFilters && <button type="button" onClick={reset} className="ops-link px-1.5">Reset filters</button>}
           </div>
           {(!history || stageLabel) && (
@@ -170,7 +177,7 @@ export function ExceptionQueue({
                       {c.awb}
                       {needsAttention && <CircleAlert className="size-3.5 text-amber-700" aria-label="Needs attention" />}
                     </span>
-                    <span className="mt-0.5 block truncate text-xs text-slate-600">{c.brand} · {REASON_LABELS[c.reason_code] ?? c.reason_code}</span>
+                    <span className="mt-0.5 block truncate text-xs text-slate-600">{c.brand} · {REASON_LABELS[c.reason_code] ?? c.reason_code}{c.address?.city?.trim() ? ` · ${c.address.city.trim()}` : ''}</span>
                   </span>
                   <span className={`queue-status justify-self-start rounded-full border px-2 py-0.5 text-[11px] font-semibold ${status.cls}`}>
                     {c.human_takeover && !c.opted_out ? 'Human takeover' : status.label}

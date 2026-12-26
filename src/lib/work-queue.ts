@@ -12,6 +12,7 @@ export interface QueueFilters {
   issue: string;
   language: string;
   brand: string;
+  city: string;
   stage: RecoveryStageKey | null;
 }
 
@@ -38,6 +39,19 @@ export function awaitingFirstOutreach(c: QueueCase): boolean {
   return !c.opted_out && !isCaseHistory(c) && !c.messages.some((m) => m.role === 'agent' || m.role === 'operator');
 }
 
+export function getCaseCities(cases: readonly QueueCase[]) {
+  const cities = new Map<string, { key: string; label: string; active: number }>();
+  for (const c of cases) {
+    const label = c.address?.city?.trim().replace(/\s+/g, ' ');
+    if (!label) continue;
+    const key = label.toLowerCase();
+    const entry = cities.get(key) ?? { key, label, active: 0 };
+    if (!isCaseHistory(c)) entry.active++;
+    cities.set(key, entry);
+  }
+  return [...cities.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
+
 export function getCaseQueue<T extends QueueCase & Pick<ConversationCase, 'tms_action_confirmed'>>(
   cases: readonly T[], filters: QueueFilters, now: number,
 ): T[] {
@@ -56,6 +70,7 @@ export function getCaseQueue<T extends QueueCase & Pick<ConversationCase, 'tms_a
     && (!filters.issue || c.reason_code === filters.issue)
     && (!filters.language || c.language === filters.language)
     && (!filters.brand || c.brand === filters.brand)
+    && (!filters.city || c.address?.city?.trim().replace(/\s+/g, ' ').toLowerCase() === filters.city)
     && (!filters.stage || matchesRecoveryStage(c, filters.stage))
     && (!query || `${c.awb} ${c.ndr_id} ${c.customer_name} ${c.brand} ${c.address?.city ?? ''}`.toLowerCase().includes(query)),
   ).sort((a, b) => {
