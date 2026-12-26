@@ -13,9 +13,9 @@ export async function GET(
   const { id } = await context.params;
   if (!await ownsDemoCase(req, id)) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
   const store = getStore();
-  const c = await store.getCase(id, true);
+  const c = await store.getCase(id);
   if (!c) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
-  return NextResponse.json({ case: sanitizeCase(c) }, { headers: { 'Cache-Control': 'private, no-store' } });
+  return NextResponse.json({ case: sanitizeCase(c, true) }, { headers: { 'Cache-Control': 'private, no-store' } });
 }
 
 export async function PATCH(
@@ -43,12 +43,12 @@ export async function PATCH(
     if (body.action === 'takeover') {
       const updated = await setHumanTakeover(id, true, operatorName);
       if (!updated) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
-      return NextResponse.json({ case: sanitizeCase(updated) });
+      return NextResponse.json({ case: sanitizeCase(updated, true) }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
     if (body.action === 'release') {
       const updated = await setHumanTakeover(id, false, operatorName);
       if (!updated) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
-      return NextResponse.json({ case: sanitizeCase(updated) });
+      return NextResponse.json({ case: sanitizeCase(updated, true) }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
     if (body.action === 'operator_message') {
       if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 2000) {
@@ -56,7 +56,7 @@ export async function PATCH(
       }
       const updated = await sendOperatorMessage(id, body.text, operatorName);
       if (!updated) return NextResponse.json({ error: 'Case not found.' }, { status: 404 });
-      return NextResponse.json({ case: sanitizeCase(updated) });
+      return NextResponse.json({ case: sanitizeCase(updated, true) }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
     return NextResponse.json({ error: 'Unsupported action.' }, { status: 400 });
   } catch (err) {

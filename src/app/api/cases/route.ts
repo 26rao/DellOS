@@ -39,7 +39,7 @@ export async function GET(req: NextRequest) {
   }
 
   return demoSession(req).respond({
-    cases: cases.map(sanitizeCase),
+    cases: cases.map((c) => sanitizeCase(c)),
     total: cases.length,
     storage_backend: store.backend,
   });

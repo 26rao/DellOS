@@ -35,6 +35,11 @@ export function CustomerAddressReview({ caseRecord, disabled, onUpdate, onRefres
   if (caseRecord.opted_out || caseRecord.human_takeover) return null;
 
   const pending = caseRecord.pending_action?.type === 'address_update';
+  if (!pending && caseRecord.status === 'RESOLVED_ADDRESS' && caseRecord.tms_action_confirmed) {
+    return <p role="status" className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900">
+      Address updated in TMS. Check the shipment for the next delivery attempt.
+    </p>;
+  }
   const review = pending && view?.updatedAt === caseRecord.updated_at ? view.review : null;
   const path = `/api/cases/${caseRecord.conversation_id}`;
 

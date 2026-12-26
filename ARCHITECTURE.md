@@ -18,9 +18,11 @@ Public create provisions a separate TMS tenant and persists the brand returned b
 
 ## Conversation and write-back
 
-When `ADDRESS_DATA_KEY` is configured, the case store saves the address, drafts, proposed corrections, courier remark and original message text in a versioned AES-256-GCM envelope. Each save uses a fresh nonce and authenticates the case ID and session ID as associated data. Queue and operations reads use the projection. The owner-only address review reads the current proposal on request and sends it with `Cache-Control: private, no-store`. It never returns the prior shipment address or historical proposals.
+When `ADDRESS_DATA_KEY` is configured, the case store saves the address, drafts, proposed corrections, courier remark and original message text in a versioned AES-256-GCM envelope. Each save uses a fresh nonce and authenticates the case ID and session ID as associated data. Queue reads use the projection. The owning session’s single-case conversation reads decrypt the case and still apply PII masking. Messages whose original was not retained have an explicit fallback. The owner-only address review reads the current proposal on request and sends it with `Cache-Control: private, no-store`. It never returns the prior shipment address or historical proposals.
 
 Browser confirmations carry the revision of the proposal the customer reviewed. The server compares it after acquiring the case lock and rechecks pincode serviceability before submitting the four fields to TMS. A replacement proposal receives a new revision. The evaluator retains its original text-only contract for server callers. If the key cannot open a protected case, the store preserves its ciphertext and address operations fail closed. Unrelated actions can still save the projection.
+
+A confirmed address correction closes the address editor. Repeating the same approved details makes no TMS write. Prepaid follow-up reads shipment payment mode without initiating a second write. The mock exposes a simulated payment link and has no verified payment receipt interface.
 
 The deterministic agent detects language and handles date, slot, pincode, refusal, cancellation and payment requests. A proposal carries a semantic action key, and the orchestrator compares the proposal seen at request entry to the one held under the lock. A stale confirmation replays the new proposal. Human takeover pauses replies and STOP is processed during takeover. Explicit refusals may lead to an RTO proposal requiring confirmation.
 

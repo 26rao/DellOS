@@ -28,7 +28,7 @@ export async function POST(
     const revision = typeof body?.address_revision === 'string' && body.address_revision.length <= 160
       ? body.address_revision : undefined;
     const res = await handleCustomerMessage(id, text, { addressRevision: revision });
-    const safe = sanitizeCase(res.caseRecord);
+    const safe = sanitizeCase(res.caseRecord, true);
     return NextResponse.json({
       case: safe,
       messages: res.messages.length ? safe.messages.slice(-res.messages.length).map(({ text }) => ({ text })) : [],

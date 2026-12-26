@@ -36,6 +36,7 @@ export type AgentDecision =
   | { kind: 'confirm_action'; pending: PendingAction }
   | { kind: 'already_scheduled'; existing: { date: string; slot: string }; requested: { date: string; slot: DeliverySlot } }
   | { kind: 'already_confirmed' }
+  | { kind: 'check_payment' }
   | { kind: 'reschedule_change_request'; existing: { date: string; slot: string }; requested: { date: string; slot: DeliverySlot } }
   | { kind: 'dispute_reason'; reply: string }
   | { kind: 'ask_followup'; reply: string; draftAddress?: ConversationCase['draft_address']; draftReattemptDate?: string | null; markUnclear?: boolean; needsAttentionReason?: string; clearPending?: boolean };
@@ -658,7 +659,7 @@ export function msgActionConfirmed(
     return m[lang];
   }
   if (action.type === 'prepaid') {
-    const link = opts.paymentLink ? ` Payment link: ${opts.paymentLink}` : '';
+    const link = opts.paymentLink ? ` Simulated payment link (sandbox): ${opts.paymentLink}` : ' Sandbox simulation.';
     const m: Record<Language, string> = {
       en: `Done! Your order ${opts.awb} has been switched to online payment.${link}`,
       hinglish: `Done! Aapka order ${opts.awb} online payment mein switch ho gaya hai.${link}`,
@@ -674,6 +675,24 @@ export function msgActionConfirmed(
     ta: `முடிந்தது! உங்கள் ஆர்டர் ${opts.awb} திருப்பி அனுப்ப உறுதிப்படுத்தப்பட்டது.`,
   };
   return m[lang];
+}
+
+export function msgPaymentFollowup(lang: Language, pending: boolean): string {
+  const text: Record<Language, string> = {
+    en: pending
+      ? 'The transport system still shows payment pending. This sandbox link is simulated and cannot confirm your payment.'
+      : 'I could not verify a payment receipt. This sandbox records payment mode only. Please ask the operations desk to check if needed.',
+    hinglish: pending
+      ? 'TMS mein payment abhi pending hai. Sandbox link simulated hai aur payment confirm nahi karta.'
+      : 'Payment receipt verify nahi ho paayi. Sandbox sirf payment mode record karta hai. Zaroorat ho toh ops desk se check karayein.',
+    hi: pending
+      ? 'परिवहन प्रणाली में भुगतान अभी लंबित है। यह परीक्षण लिंक वास्तविक भुगतान की पुष्टि नहीं करता।'
+      : 'भुगतान की रसीद सत्यापित नहीं हो सकी। परीक्षण प्रणाली केवल भुगतान का तरीका दर्ज करती है। ज़रूरत हो तो ऑप्स डेस्क से जाँच कराएँ।',
+    ta: pending
+      ? 'போக்குவரத்து அமைப்பில் கட்டணம் இன்னும் நிலுவையில் உள்ளது. இந்த சோதனை இணைப்பு உண்மையான கட்டணத்தை உறுதிப்படுத்தாது.'
+      : 'கட்டண ரசீதைச் சரிபார்க்க முடியவில்லை. சோதனை அமைப்பு கட்டண முறையை மட்டும் பதிவு செய்கிறது. தேவைப்பட்டால் செயல்பாட்டுக் குழுவைத் தொடர்புகொள்ளவும்.',
+  };
+  return text[lang];
 }
 
 export function msgActionUncertain(lang: Language, awb: string): string {
@@ -727,6 +746,11 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       kind: 'no_promise',
       reply: enforceNoForbiddenPromises(msgNoPromise(lang), lang),
     };
+  }
+
+  if (!c.pending_action && c.status === 'RESOLVED_PREPAID' && c.tms_action_confirmed &&
+      /\b(?:paid|payment\s+(?:done|complete[ds]?|status|received|went through)|(?:completed|made|sent|finished)\s+(?:the\s+)?payment|payment\s+(?:ho gaya|kar diya)|paise\s+(?:bhej diye|de diye))\b|भुगतान\s*(?:हो गया|कर दिया|किया|की स्थिति)|पैसे\s*भेज|பணம்\s*செலுத்தி|கட்டணம்\s*(?:செலுத்தி|முடிந்தது|நிலை)/i.test(trimmed)) {
+    return { kind: 'check_payment' };
   }
 
   // 4. Pending confirmation check (context-aware across natural phrasing & intent switches).
@@ -889,6 +913,11 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       pincode: addrExtracted.pincode || previousAddress?.pincode,
     };
 
+    if (c.status === 'RESOLVED_ADDRESS' && c.tms_action_confirmed &&
+        (['line1', 'landmark', 'city', 'pincode'] as const).every((field) =>
+          merged[field] && merged[field]?.trim().toLowerCase() === c.address[field]?.trim().toLowerCase())) {
+      return { kind: 'already_confirmed' };
+    }
     const missing: string[] = [];
     if (!merged.line1) missing.push('house/flat number & street');
     if (!merged.landmark) missing.push('nearby landmark');

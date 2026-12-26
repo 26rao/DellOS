@@ -21,6 +21,7 @@ import {
   msgAlreadyScheduledSameSlot,
   msgRescheduleChangeHandoff,
   msgReviewAddress,
+  msgPaymentFollowup,
   normalizeLanguage,
   selectBrandLanguage,
 } from './agent';
@@ -358,11 +359,14 @@ async function handleCustomerMessageUnlocked(
   }
   const addressText = extractAddressComponents(trimmed);
   const privateAddressTurn = !stopped && Boolean(opts?.addressInput || addressText.looksLikeAddress ||
-    c.reason_code === 'ADDRESS_ISSUE' || c.draft_address || c.pending_action?.type === 'address_update');
-  const storageAvailable = addressProtectionConfigured() && !c.address_data_unreadable;
-  const storedText = storageAvailable || safeCustomerAcknowledgment(trimmed) ? trimmed
+    (addressText.pincode && (c.reason_code === 'ADDRESS_ISSUE' || c.draft_address || c.pending_action?.type === 'address_update')));
+  const originalRetained = (addressProtectionConfigured() && !c.address_data_unreadable) || safeCustomerAcknowledgment(trimmed);
+  const storedText = originalRetained ? trimmed
     : privateAddressTurn ? 'Address details shared privately.' : 'Customer replied.';
-  const customerMessage = addMessage(c, 'customer', storedText, privateAddressTurn ? { type: 'private_address_input' } : undefined);
+  const customerMessage = addMessage(c, 'customer', storedText, {
+    ...(privateAddressTurn ? { type: 'private_address_input' } : {}),
+    ...(!originalRetained ? { original_unavailable: true } : {}),
+  });
   addTimeline(c, 'system', 'CUSTOMER_REPLIED', `Customer sent message (${c.language}).`, 'info');
   c.reminder_due_at = null; // Customer replied; cancel pending reminder
   c.handoff_due_at = null;
@@ -491,7 +495,7 @@ async function handleCustomerMessageUnlocked(
     addTimeline(c, 'safety', 'FORBIDDEN_PROMISE_AVOIDED', 'Declined discount/refund/free-delivery demand per brand policy.', 'ok');
     replies.push({ text: decision.reply });
   } else if (decision.kind === 'dispute_reason') {
-    customerMessage.meta = { public_response: 'Customer disputed the courier-reported issue.' };
+    customerMessage.meta = { ...customerMessage.meta, public_response: 'Customer disputed the courier-reported issue.' };
     c.pending_action = null;
     c.draft_address = null;
     c.status = 'NEEDS_ATTENTION';
@@ -514,7 +518,7 @@ async function handleCustomerMessageUnlocked(
     replies.push({ text: decision.reply });
   } else if (decision.kind === 'propose_action') {
     if (decision.pending.type !== 'address_update') {
-      customerMessage.meta = { public_response: {
+      customerMessage.meta = { ...customerMessage.meta, public_response: {
         reattempt: 'Customer requested another delivery attempt.',
         prepaid: 'Customer requested prepaid payment.',
         rto: 'Customer requested a return to sender.',
@@ -549,6 +553,17 @@ async function handleCustomerMessageUnlocked(
     const replyText = enforceNoForbiddenPromises(decision.reply, c.language);
     addMessage(c, 'agent', replyText, { type: 'followup' });
     replies.push({ text: replyText });
+  } else if (decision.kind === 'check_payment') {
+    const shipment = await tmsClient?.getShipment(c.awb).catch(() => null);
+    const mode = shipment?.awb === c.awb ? shipment.payment_mode : undefined;
+    if (mode === 'PREPAID' || mode === 'PREPAID_PENDING') c.payment_mode = mode;
+    const pending = mode === 'PREPAID_PENDING';
+    const text = msgPaymentFollowup(c.language, pending);
+    addTimeline(c, 'tms', 'PAYMENT_MODE_RECHECKED',
+      pending ? 'TMS still reports prepaid pending.' : 'Payment settlement could not be verified in the sandbox.',
+      pending ? 'info' : 'warn');
+    addMessage(c, 'agent', text, { type: 'payment_followup' });
+    replies.push({ text });
   } else if (decision.kind === 'already_confirmed') {
     addTimeline(
       c,
@@ -672,7 +687,7 @@ async function handleCustomerMessageUnlocked(
     }
     c.pending_action = null;
 
-    customerMessage.meta = { public_response: 'Customer confirmed the proposed action.' };
+    customerMessage.meta = { ...customerMessage.meta, public_response: 'Customer confirmed the proposed action.' };
     const confirmedRequest = actionRequest(action.type, action.payload.date, action.payload.slot);
     addTimeline(c, 'customer', 'CUSTOMER_CONFIRMED_ACTION', `Confirmed request: ${confirmedRequest ?? 'Proposed action'}`, 'ok');
     const previousWrite = c.last_write_outcome;
@@ -766,7 +781,11 @@ async function handleCustomerMessageUnlocked(
         c.next_recommended_action =
           action.type === 'rto'
             ? 'Monitor return-to-origin (RTO) transit.'
-            : 'Monitor next courier attempt outcome.';
+            : action.type === 'address_update'
+              ? 'Address updated. Review courier status separately for the next attempt.'
+              : action.type === 'prepaid'
+                ? 'Prepaid mode recorded. Payment settlement is unavailable in the sandbox.'
+                : 'Monitor next courier attempt outcome.';
 
         addTimeline(
           c,

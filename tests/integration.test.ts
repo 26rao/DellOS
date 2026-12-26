@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
+import { POST as sendDemoChat } from '../src/app/api/cases/[id]/chat/route';
+import { POST as pollDemoTms } from '../src/app/api/tms/poll/route';
 import { POST as createSandboxCase } from '../src/app/api/tms/sandbox-ndr/route';
 import { POST as startEvaluator } from '../src/app/api/eval/conversations/route';
 import { POST as messageEvaluator } from '../src/app/api/eval/conversations/[id]/messages/route';
@@ -1746,4 +1748,115 @@ test('An uncertain sandbox case write is sent only once and retained as unconfir
   assert.equal((await checked.json()).code, 'sandbox_creation_unconfirmed');
   assert.equal(attempts, 1);
   assert.equal((await store.listCases()).length, 0);
+});
+
+
+test('Only a case owner can read retained customer text and shared projections still hide it', async (t) => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  t.mock.method(store, 'takeRateSlot', async () => true);
+  const owner = `dellos_demo_session=${'4'.repeat(48)}`;
+  const req = (method = 'GET', text?: string, cookie = owner) => new NextRequest('https://demo.example.test/', {
+    method, headers: { cookie, 'Content-Type': 'application/json' }, ...(text ? { body: JSON.stringify({ text }) } : {}),
+  });
+  const ownerId = getDemoSession(req());
+  const started = await startConversationFromNdr(makeNdr(), { source: 'demo', demoSessionId: ownerId });
+  const ctx = { params: Promise.resolve({ id: started.caseRecord.conversation_id }) };
+  const text = 'Could you come in the morning? My email is fixture@example.test.';
+  const sent = await sendDemoChat(req('POST', text), ctx);
+  assert.equal(sent.status, 200);
+  const sentCase = (await sent.json()).case;
+  assert.equal(sentCase.messages.find((m: ChatMessage) => m.role === 'customer').text,
+    'Could you come in the morning? My email is [EMAIL_REDACTED].');
+  const view = await getOpsCase(req(), ctx);
+  assert.match(view.headers.get('Cache-Control') ?? '', /no-store/);
+  assert.equal((await view.json()).case.messages.find((m: ChatMessage) => m.role === 'customer').text,
+    'Could you come in the morning? My email is [EMAIL_REDACTED].');
+  assert.equal((await getOpsCase(req('GET', undefined, `dellos_demo_session=${'5'.repeat(48)}`), ctx)).status, 404);
+  const projected = (await store.listCases(ownerId))[0];
+  assert.doesNotMatch(JSON.stringify(projected), /Could you come|fixture@example/);
+  const legacy = { ...projected, protected_address_data: undefined };
+  assert.match(sanitizeCase(legacy, true).messages.find((m) => m.role === 'customer')!.text, /unavailable/i);
+});
+
+test('A prepaid payment claim reads trusted mode and keeps the sandbox receipt unverified', async () => {
+  setStoreForTests(new MemoryStore());
+  const ndr = makeNdr({ reason_code: 'COD_NOT_READY' });
+  const shipment = { awb: ndr.awb, status: 'NDR', payment_mode: 'COD', payment_link: 'https://pay.dellivery.example/synthetic' };
+  let writes = 0, reads = 0;
+  const client = new TmsClient({ apiKey: 'test-payment-followup', disableWaitForTests: true,
+    fetchImpl: async (_path, init) => {
+      if (init?.method === 'POST') { writes++; shipment.payment_mode = 'PREPAID_PENDING'; }
+      else reads++;
+      return Response.json(shipment);
+    } });
+  const { caseRecord } = await startConversationFromNdr(ndr, { source: 'demo' });
+  const send = (text: string) => handleCustomerMessage(caseRecord.conversation_id, text, { tmsClientOverride: client });
+  assert.equal((await send('Please send a UPI link')).caseRecord.pending_action?.type, 'prepaid');
+  const link = await send('Yes, correct');
+  assert.match(link.messages[0].text, /Simulated payment link/);
+  const pending = await send('I completed the payment just now.');
+  assert.match(pending.messages[0].text, /payment pending/);
+  assert.equal(pending.caseRecord.status, 'RESOLVED_PREPAID');
+  shipment.payment_mode = 'PREPAID';
+  const prepaid = await send('I paid online.');
+  assert.match(prepaid.messages[0].text, /could not verify a payment receipt/i);
+  assert.equal(writes, 1);
+  assert.equal(reads, 2);
+});
+
+test('A confirmed structured address cannot submit the same correction twice', async () => {
+  setStoreForTests(new MemoryStore());
+  const ndr = makeNdr({ reason_code: 'ADDRESS_ISSUE' });
+  const address = { line1: '14 Fixture Place', city: 'Mumbai', landmark: 'Test Archive', pincode: '400013' };
+  let writes = 0;
+  const client = new TmsClient({ apiKey: 'test-address-repeat', disableWaitForTests: true,
+    fetchImpl: async (input, init) => {
+      if (String(input).includes('/pincodes/')) return Response.json({ valid: true, serviceable: true });
+      if (init?.method === 'POST') writes++;
+      return Response.json({ awb: ndr.awb, address });
+    } });
+  const { caseRecord } = await startConversationFromNdr(ndr, { source: 'demo' });
+  const submit = () => handleCustomerMessage(caseRecord.conversation_id, 'Address details submitted privately.', {
+    addressInput: address, tmsClientOverride: client,
+  });
+  assert.equal((await submit()).caseRecord.pending_action?.type, 'address_update');
+  const done = await handleCustomerMessage(caseRecord.conversation_id, 'Yes, correct', { tmsClientOverride: client });
+  assert.equal(done.caseRecord.status, 'RESOLVED_ADDRESS');
+  assert.match(done.caseRecord.next_recommended_action ?? '', /Review courier status separately/);
+  const replay = await submit();
+  assert.equal(replay.caseRecord.pending_action, null);
+  assert.equal(replay.caseRecord.status, 'RESOLVED_ADDRESS');
+  assert.equal(writes, 1);
+});
+
+test('Browser polling distinguishes missing credentials, rejected keys and malformed pages from safe retries', async (t) => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  t.mock.method(store, 'takeRateSlot', async () => true);
+  let malformed = true;
+  const pages: number[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    if (new Headers(init?.headers).get('Authorization') === 'Bearer synthetic-rejected') {
+      return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
+    }
+    const page = Number(new URL(input).searchParams.get('page'));
+    pages.push(page);
+    if (page === 2 && malformed) return Response.json({ data: [] });
+    return Response.json({ data: [makeNdr({ awb: `POLL-QA-${page}`, ndr_id: `QA-${page}` })], next_page: page === 1 ? 2 : null });
+  });
+  const send = (body: object) => pollDemoTms(new NextRequest('https://demo.example.test/api/tms/poll', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', cookie: `dellos_demo_session=${'6'.repeat(48)}` }, body: JSON.stringify(body),
+  }));
+  assert.equal((await (await send({})).json()).code, 'sandbox_key_required');
+  const rejected = await send({ api_key: 'synthetic-rejected' });
+  assert.equal(rejected.status, 401);
+  assert.equal((await rejected.json()).code, 'sandbox_key_rejected');
+  const options = { api_key: 'synthetic-poll-safe-retry', max_pages: 2 };
+  const invalid = await send(options);
+  assert.equal((await invalid.json()).code, 'sandbox_feed_invalid');
+  malformed = false;
+  const retried = await send(options);
+  assert.deepEqual(await retried.json(), { fetched: 2, created: 1, deduplicated: 1 });
+  assert.deepEqual(pages, [1, 2, 1, 2]);
 });

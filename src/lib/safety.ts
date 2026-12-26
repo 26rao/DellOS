@@ -5,7 +5,8 @@ export function safeCustomerAcknowledgment(text: string): boolean {
 }
 
 /** Strip raw phone, ephemeral TMS key refs, and raw street address lines before returning cases over HTTP APIs. */
-export function sanitizeCase(c: ConversationCase) {
+export function sanitizeCase(c: ConversationCase, ownerTranscript = false) {
+  const canReadTranscript = ownerTranscript && Boolean(c.demo_session_id) && !c.address_data_unreadable;
   const { customer_phone_raw: _omitPhone, eval_tms_api_key_ref: _omitKey, demo_session_id: _omitSession,
     protected_address_data: _omitPrivate, address_data_unreadable: _omitUnreadable, ...rest } = c;
   void _omitPhone;
@@ -41,7 +42,12 @@ export function sanitizeCase(c: ConversationCase) {
             ? 'Address details shared privately.'
             : 'Address details are private.'
         : m.role === 'customer' && !safeCustomerAcknowledgment(masked)
-          ? typeof m.meta?.public_response === 'string' ? m.meta.public_response : 'Customer replied.'
+          ? canReadTranscript && m.meta?.original_unavailable !== true && masked !== 'Customer replied.' &&
+              masked !== m.meta?.public_response
+            ? masked.replace(/https?:\/\/[^\s]+/gi, '[LINK_REDACTED]')
+            : ownerTranscript
+              ? typeof m.meta?.public_response === 'string' ? `${m.meta.public_response} Original text unavailable.` : 'Original message unavailable.'
+              : typeof m.meta?.public_response === 'string' ? m.meta.public_response : 'Customer replied.'
           : masked;
       return {
         ...m, text,

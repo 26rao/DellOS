@@ -405,7 +405,7 @@ export class TmsClient {
       } = await this.requestJson('GET', `/v1/ndr?status=${status}&page=${page}&per_page=${perPage}`);
       const next: number | null = resp.data?.next_page;
       if (!Array.isArray(resp.data?.data) || (next !== null && (!Number.isInteger(next) || next <= page))) {
-        throw new Error('TMS returned an invalid NDR page.');
+        throw new TmsApiError('TMS returned an invalid NDR page.', 502, { code: 'INVALID_NDR_PAGE' });
       }
       all.push(...resp.data.data);
       page = next;

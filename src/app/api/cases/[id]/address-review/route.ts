@@ -45,7 +45,7 @@ export async function POST(req: NextRequest, context: Context) {
     const result = await handleCustomerMessage(id, 'Address details submitted privately.', {
       addressInput: { line1, landmark, city, pincode },
     });
-    return reply({ case: sanitizeCase(result.caseRecord) });
+    return reply({ case: sanitizeCase(result.caseRecord, true) });
   } catch (err) {
     const recoverable = err instanceof AddressDataUnavailableError || err instanceof CaseBusyError;
     return reply({ error: recoverable ? err.message : 'Could not prepare the address for review.' }, recoverable ? 503 : 500);
