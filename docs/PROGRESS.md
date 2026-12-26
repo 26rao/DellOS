@@ -2,6 +2,13 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Reminder timing and city triage
+
+- Started from clean `main` at `6a8ad87`. The client kickoff specifies one reminder then ops handoff. Public health reported 20 minutes to the reminder and 20 more to handoff. The case panel now displays the eligibility countdown, absolute IST deadline and the reason each action is unavailable. The server still rechecks the same policy under the case lock.
+- All 2,000 pilot records have a city. A fresh mock-TMS feed confirmed city, street and pincode fields and no coordinates. The documented create-case fields exclude city. Case creation uses the city returned by TMS. The compact active-city breakdown and queue filter use the current session's recorded cases.
+- Local Chrome on desktop and 390px verified the due-time rollover, exactly one manual reminder, handoff, the city filter and attention shortcut, keyboard focus and reduced motion. Typecheck, all 58 tests and the production build passed. The supplied evaluation returned 285 passes, zero failures and 15 STOP-policy conflicts.
+- Fresh hosted intake imported 40 cases across two pages and a retry deduplicated all 40. Hindi and Tamil openings passed. A Hindi reattempt completed after explicit confirmation and appeared in independent TMS read-back and the timeline. Brand action restriction, serviceable and unserviceable pincodes, owner isolation, both evaluator response shapes and silent TMS opt-out passed. Disposable hosted reply and STOP cases cancelled their timers. Scheduled no-reply execution was checked separately from local handoff.
+
 ## Workspace and judge flow correction
 
 - Started from clean `main` at `cc55f7d`. Public health reported both sandbox configuration keys present. A new disposable tenant opened successfully. A hosted two-page import fetched 10 cases. A blank key returned 401 and an invalid key had been flattened into 502. The import now identifies missing or rejected credentials, quota waits and incomplete pages. Retrying deduplicates completed intake.

@@ -6,7 +6,7 @@ A multilingual delivery-exception console and simulated customer web chat for th
 
 Use Node 24 and npm. Install dependencies with `npm ci`, copy `.env.example` to `.env.local`, then run `npm run dev`. Leave the TMS key unset to try the normal public demo flow.
 
-1. Open [Operations Console](http://localhost:3000/) and select **Create test case**. The app provisions a disposable mock-TMS tenant. The create endpoint assigns Wakefit. Import existing sandbox cases with **Sandbox tools → Poll TMS** to work with the brands returned on those records.
+1. Open [Operations Console](http://localhost:3000/) and select **Create test case**. The app provisions a disposable mock-TMS tenant. The create endpoint assigns Wakefit and a shipment city. It accepts reason, language and customer name. Import existing sandbox cases with **Sandbox tools → Poll TMS** to work with the brands returned on those records.
 2. Open a shipment from **Active** or **History**. The case workspace keeps the next step and TMS evidence above the Conversation, Activity timeline, and Shipment details views. On wide screens the queue stays visible alongside the workspace.
 3. Select **Customer chat** to try the simulated customer side in the same browser. Use **Take over** in the case workspace to pause automated replies.
 4. Start a private browser session to see a separate queue and brand settings. Browser access expires after 24 hours. The app retains existing stored records, including records imported by background jobs.
@@ -23,9 +23,9 @@ A confirmed prepaid write records the payment mode. Sandbox links are labeled si
 
 Reattempt dates use Indian Standard Time and the client window of today through three days ahead, excluding Sundays. The agent accepts ISO dates, day-first dates such as `28-12-26` or `28/12/2026`, an ordinal that uniquely identifies a date in the window, and common relative phrases. Unclear choices need clarification. Clock times can suggest a broad slot and never guarantee a precise arrival time.
 
-**Send reminder** is available only when the first follow-up is due and the customer has yet to reply. After one reminder, the next eligible action is ops handoff at its due time. The case workspace shows the reason when an action is disabled. Replies, STOP, takeover and closed cases end or suspend this automation.
+**Send reminder** is available only when the first follow-up is due and the customer has yet to reply. After one reminder, the next eligible action is ops handoff at its due time. The case workspace shows the time remaining and the deadline in IST, or the reason follow-up is blocked. At the deadline, the eligible action becomes available. Replies, STOP, takeover and closed cases end or suspend this automation. The deployed default is 20 minutes before the reminder and 20 more before handoff. The brief specifies one reminder and then handoff.
 
-The compact recovery overview sits above the queue. Search, filters and sorting run across the full browser-scoped case list before it is divided into pages. Actionable cases lead the active queue even when it is sorted by recency. The **Latest TMS write** and **Final delivery** fields show separate evidence.
+The compact recovery overview sits above the queue. The Needs attention shortcut opens active cases that need desk review. Cases by city counts active records with TMS-provided cities, and the queue city filter also works in History. The mock provides no tracking coordinates. Search, filters and sorting run across the full browser-scoped case list before it is divided into pages. Actionable cases lead the active queue even when it is sorted by recency. The **Latest TMS write** and **Final delivery** fields show separate evidence.
 
 The [public demo](https://dellos-ndr-rescue.vercel.app/) is intended for judge access without login. The `/api/health` endpoint reports session scoping, Redis reachability, and whether address protection and scheduler intake are configured. Verify workflow outcomes separately with disposable cases.
 
