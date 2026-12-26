@@ -2,6 +2,13 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Sandbox creation and retry
+
+- Started from clean `main` at `b81b84f`. A fresh public creation returned 502 while direct mock-TMS tenant provisioning returned 500. Chrome confirmed the old form had no inline error and the timed toast was outside the modal.
+- The dashboard and customer chat show loading and persistent failure text. A session-scoped request lock and record prevent overlapping submissions, replay a case after a lost browser response and suppress a repeat upstream case POST after an uncertain result. Retry is safe after a failed tenant provision. The app logs the failing creation stage without request bodies or credentials.
+- Focused route tests covered session negotiation, upstream failure, concurrent retry, stored case replay, session isolation and a lost case response. Typecheck, 52 tests and production build passed. The supplied evaluation returned 285 passes, zero failures and 15 STOP-policy conflicts.
+- Chrome on the production candidate used a loopback fixture that failed the first provision and accepted one case after retry. Customer chat, confirmation, TMS read-back and timeline passed. Live success depends on the competition mock tenant provisioning endpoint.
+
 ## Hosted judge follow-up
 
 - Started from clean `main` at `ed3be99`. Public health reported both Production keys configured, reachable Redis and enabled evaluator hooks. The landing page and mock documentation were reachable. Repeated attempts to provision a fresh competition mock tenant returned HTTP 500 from the upstream API, and public test creation returned 502. Scheduled intake and follow-up activity still require authenticated scheduler evidence.

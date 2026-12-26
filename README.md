@@ -11,6 +11,8 @@ Use Node 24 and npm. Install dependencies with `npm ci`, copy `.env.example` to 
 3. Select **Customer chat** to try the simulated customer side in the same browser. Use **Take over** in the case workspace to pause automated replies.
 4. Start a private browser session to see a separate queue and brand settings. Browser access expires after 24 hours. The app retains existing stored records, including records imported by background jobs.
 
+If the mock TMS cannot provision an isolated tenant, the form keeps the error visible and offers **Retry creation**. The forms retain the same request ID across retries in the browser tab. If shipment creation itself is uncertain, **Check previous attempt** can recover a case saved to the queue. DellOS does not resend an uncertain shipment creation.
+
 Customer chat keeps the transcript and composer tied to the selected case, including when a previous request is still in flight. The chat opens at the latest message and uses the same status colors and labels as the operations console.
 
 The case panel labels the courier's reported issue and any recorded customer dispute. It shows customer confirmation and resolution source when the activity supports them. **Shipment details** shows case age and the time from the reported failed attempt to the first simulated message, measured against the 30-minute pilot target. The target is unavailable when the attempt timestamp is missing or unreliable. Simulated outreach measures a sandbox event.

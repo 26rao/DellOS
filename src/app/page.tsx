@@ -36,6 +36,7 @@ import { IssuesDonutCard, RecoveryFlowHero } from '@/components/RecoveryHero';
 import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/components/case-status';
 import { ExceptionQueue, nextCaseStep } from '@/components/exception-queue';
 import { needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
+import { useSandboxCreate } from '@/lib/use-sandbox-create';
 import { getReminderAction } from '@/lib/reminder-policy';
 import { outreachEvidence, requestEvidence, resolutionSource } from '@/lib/case-evidence';
 
@@ -260,6 +261,7 @@ export default function DeliveryExceptionsPage() {
   const [showSystemStatus, setShowSystemStatus] = useState(false);
   const [showBrandModal, setShowBrandModal] = useState(false);
   const [showCreateTestModal, setShowCreateTestModal] = useState(false);
+  const sandboxCreate = useSandboxCreate();
   const [showPollModal, setShowPollModal] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
@@ -472,30 +474,17 @@ export default function DeliveryExceptionsPage() {
   };
 
   const handleCreateTestCase = async () => {
-    setBusy(true);
-    try {
-      const res = await fetch('/api/tms/sandbox-ndr', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          reason_code: testReason,
-          language: testLang,
-          customer_name: testName.trim() || 'Test Customer',
-        }),
-      });
-      const data = (await res.json()) as { case?: SafeCase; error?: string };
-      if (!res.ok || !data.case) throw new Error(data.error || 'Could not create test case in TMS sandbox.');
-      setShowCreateTestModal(false);
-      await fetchAll(false);
-      setQueueFilters(initialQueue);
-      setSelectedId(data.case.conversation_id);
-      setDetailTab('conversation');
-      notify('ok', `Created test case ${data.case.awb} in the TMS sandbox.`);
-    } catch (e) {
-      notify('err', e instanceof Error ? e.message : 'Unable to reach TMS sandbox.');
-    } finally {
-      setBusy(false);
-    }
+    const created = await sandboxCreate.create({
+      reason_code: testReason, language: testLang, customer_name: testName.trim() || 'Test Customer',
+    });
+    if (!created) return;
+    setShowCreateTestModal(false);
+    setAllCases((cases) => cases.some((c) => c.conversation_id === created.conversation_id) ? cases : [created, ...cases]);
+    setQueueFilters(initialQueue);
+    setSelectedId(created.conversation_id);
+    setDetailTab('conversation');
+    void fetchAll(false);
+    notify('ok', `Created test case ${created.awb} in the TMS sandbox.`);
   };
 
   const handlePollTms = async () => {
@@ -1241,37 +1230,43 @@ export default function DeliveryExceptionsPage() {
 
       {/* Create Test Case Modal (Sandbox NDR) */}
       {showCreateTestModal && (
-        <Modal title="Create test case (TMS sandbox)" onClose={() => setShowCreateTestModal(false)}>
+        <Modal title="Create test case (TMS sandbox)" onClose={() => setShowCreateTestModal(false)} closeDisabled={sandboxCreate.creating}>
           <div className="space-y-3 text-xs">
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
               The mock TMS creates new test cases under Wakefit. To try other brands, import existing cases from a sandbox tenant.
             </div>
-            <label className="block">
-              <span className="font-medium text-slate-700">Customer name</span>
-              <input value={testName} onChange={(e) => setTestName(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
-            </label>
-            <label className="block">
-              <span className="font-medium text-slate-700">Delivery issue</span>
-              <select value={testReason} onChange={(e) => setTestReason(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                {Object.entries(REASON_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>{v} ({k})</option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium text-slate-700">Starting language</span>
-              <select value={testLang} onChange={(e) => setTestLang(e.target.value as Language)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                {Object.entries(LANG_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>{v}</option>
-                ))}
-              </select>
-            </label>
+            <fieldset className="space-y-3" disabled={sandboxCreate.creating || sandboxCreate.failure?.check}>
+              <label className="block">
+                <span className="font-medium text-slate-700">Customer name</span>
+                <input value={testName} onChange={(e) => setTestName(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
+              </label>
+              <label className="block">
+                <span className="font-medium text-slate-700">Delivery issue</span>
+                <select value={testReason} onChange={(e) => setTestReason(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+                  {Object.entries(REASON_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>{v} ({k})</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block">
+                <span className="font-medium text-slate-700">Starting language</span>
+                <select value={testLang} onChange={(e) => setTestLang(e.target.value as Language)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+                  {Object.entries(LANG_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>{v}</option>
+                  ))}
+                </select>
+              </label>
+            </fieldset>
+            {sandboxCreate.creating && <p role="status" className="text-slate-600">Creating an isolated mock TMS case…</p>}
+            {sandboxCreate.failure && <p role="alert" id="sandbox-create-error" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 leading-relaxed text-rose-900">{sandboxCreate.failure.text}</p>}
             <button
-              disabled={busy}
+              type="button"
+              aria-describedby={sandboxCreate.failure ? 'sandbox-create-error' : undefined}
+              disabled={sandboxCreate.creating}
               onClick={() => void handleCreateTestCase()}
               className="w-full rounded-lg bg-slate-900 py-2 font-medium text-white hover:bg-slate-800 disabled:opacity-50"
             >
-              {busy ? 'Creating test case…' : 'Create test case'}
+              {sandboxCreate.creating ? 'Creating test case…' : sandboxCreate.failure?.check ? 'Check previous attempt' : sandboxCreate.failure ? 'Retry creation' : 'Create test case'}
             </button>
           </div>
         </Modal>
@@ -1585,11 +1580,13 @@ function Modal({
   onClose,
   children,
   wide,
+  closeDisabled = false,
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
   wide?: boolean;
+  closeDisabled?: boolean;
 }) {
   const dialogRef = useDialogFocus<HTMLDivElement>(true);
   return (
@@ -1605,6 +1602,7 @@ function Modal({
           <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
           <button
             onClick={onClose}
+            disabled={closeDisabled}
             className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/30"
             aria-label="Close modal"
           >

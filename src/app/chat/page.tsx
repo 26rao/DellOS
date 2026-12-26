@@ -1,5 +1,6 @@
 'use client';
 
+import { useSandboxCreate } from '@/lib/use-sandbox-create';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -36,8 +37,7 @@ function ChatContent() {
   const [caseLoadError, setCaseLoadError] = useState<string | null>(null);
   const [retryRead, setRetryRead] = useState(0);
   const [sendingId, setSendingId] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
+  const sandboxCreate = useSandboxCreate();
   const [lastFailedText, setLastFailedText] = useState<string | null>(null);
   const [reason, setReason] = useState('CUSTOMER_NOT_REACHABLE');
   const [lang, setLang] = useState<Language>('en');
@@ -151,25 +151,12 @@ function ChatContent() {
   };
 
   const createTestCase = async () => {
-    setCreating(true);
-    setCreateError(null);
-    try {
-      const res = await fetch('/api/tms/sandbox-ndr', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason_code: reason, language: lang, customer_name: 'Test Customer' }),
-      });
-      const json = (await res.json()) as { case?: SafeCase; error?: string };
-      if (!res.ok || !json.case) throw new Error(json.error || 'Could not create test case in TMS sandbox.');
-      await loadCases();
-      selectCase(json.case.conversation_id);
-      acceptCase(json.case);
-      setShowListOnMobile(false);
-    } catch (e) {
-      setCreateError(e instanceof Error ? e.message : 'Unable to reach TMS sandbox.');
-    } finally {
-      setCreating(false);
-    }
+    const created = await sandboxCreate.create({ reason_code: reason, language: lang, customer_name: 'Test Customer' });
+    if (!created) return;
+    await loadCases();
+    selectCase(created.conversation_id);
+    acceptCase(created);
+    setShowListOnMobile(false);
   };
 
   return (
@@ -224,25 +211,26 @@ function ChatContent() {
           <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-xs">
             <div className="font-semibold text-slate-800">Create test case (TMS sandbox)</div>
             <p className="text-slate-600">New cases use the mock TMS default brand, Wakefit.</p>
-            <select value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Test case issue" className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+            <select value={reason} onChange={(e) => setReason(e.target.value)} disabled={sandboxCreate.creating || sandboxCreate.failure?.check} aria-label="Test case issue" className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
               {Object.entries(REASON_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>{v}</option>
               ))}
             </select>
-            <select value={lang} onChange={(e) => setLang(e.target.value as Language)} aria-label="Test case language" className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+            <select value={lang} onChange={(e) => setLang(e.target.value as Language)} disabled={sandboxCreate.creating || sandboxCreate.failure?.check} aria-label="Test case language" className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
               <option value="en">English</option>
               <option value="hinglish">Hinglish</option>
               <option value="hi">हिन्दी (Hindi)</option>
               <option value="ta">தமிழ் (Tamil)</option>
             </select>
             <button
-              disabled={creating}
+              disabled={sandboxCreate.creating}
               onClick={() => void createTestCase()}
               className="ops-primary w-full"
             >
-              <Plus className="h-3.5 w-3.5" /> {creating ? 'Creating…' : 'Create test case'}
+              <Plus className="h-3.5 w-3.5" /> {sandboxCreate.creating ? 'Creating test case…' : sandboxCreate.failure?.check ? 'Check previous attempt' : sandboxCreate.failure ? 'Retry creation' : 'Create test case'}
             </button>
-            {createError && <p role="alert" className="leading-relaxed text-rose-800">{createError}</p>}
+            {sandboxCreate.creating && <p role="status" className="text-slate-600">Creating an isolated mock TMS case…</p>}
+            {sandboxCreate.failure && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 leading-relaxed text-rose-900">{sandboxCreate.failure.text}</p>}
           </div>
 
           <div className="flex-1 space-y-1.5 overflow-y-auto">
