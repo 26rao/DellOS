@@ -1,5 +1,32 @@
 import type { ConversationCase } from './types';
 
+export function actionRequest(action: unknown, date?: unknown, slot?: unknown): string | null {
+  switch (action) {
+    case 'reattempt':
+      return typeof date === 'string' && typeof slot === 'string' ? `Reattempt ${date} · ${slot}` : 'Schedule another delivery attempt';
+    case 'address_update': return 'Correct the delivery address';
+    case 'prepaid': return 'Switch to prepaid payment';
+    case 'rto': return 'Return the shipment to sender';
+    default: return null;
+  }
+}
+
+export function requestEvidence(c: Pick<ConversationCase, 'opted_out' | 'pending_action' | 'timeline' |
+  'tms_action_confirmed' | 'last_write_outcome' | 'tms_next_attempt' | 'messages'>): string {
+  if (c.opted_out) return 'Stop sending messages';
+  if (c.pending_action) {
+    const { type, payload } = c.pending_action;
+    return actionRequest(type, payload.date, payload.slot) ?? 'Awaiting confirmation';
+  }
+  const confirmed = c.timeline.findLast((event) => event.event === 'CUSTOMER_CONFIRMED_ACTION')?.detail;
+  const labelPrefix = 'Confirmed request: ';
+  if (confirmed?.startsWith(labelPrefix)) return confirmed.slice(labelPrefix.length);
+  if (c.tms_action_confirmed && c.tms_next_attempt) {
+    return actionRequest('reattempt', c.tms_next_attempt.date, c.tms_next_attempt.slot) ?? 'Schedule another delivery attempt';
+  }
+  return actionRequest(c.last_write_outcome?.action) ?? c.messages.findLast((m) => m.role === 'customer')?.text ?? 'No reply yet';
+}
+
 type OutreachCase = Pick<ConversationCase, 'attempted_at' | 'attempt_time_recorded' | 'created_at' | 'messages'>;
 
 export function outreachEvidence(c: OutreachCase) {

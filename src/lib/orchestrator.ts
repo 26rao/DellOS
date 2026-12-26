@@ -37,6 +37,7 @@ import {
 } from './safety';
 import { AddressDataUnavailableError, addressProtectionConfigured, addressReviewRevision, requireAddressProtection } from './address-protection';
 import { getReminderAction } from './reminder-policy';
+import { actionRequest } from './case-evidence';
 
 function newId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
@@ -671,8 +672,8 @@ async function handleCustomerMessageUnlocked(
     c.pending_action = null;
 
     customerMessage.meta = { public_response: 'Customer confirmed the proposed action.' };
-    addTimeline(c, 'customer', 'CUSTOMER_CONFIRMED_ACTION',
-      c.source === 'eval' ? 'Evaluator customer confirmed the proposal.' : 'Customer confirmed the simulated-chat proposal.', 'ok');
+    const confirmedRequest = actionRequest(action.type, action.payload.date, action.payload.slot);
+    addTimeline(c, 'customer', 'CUSTOMER_CONFIRMED_ACTION', `Confirmed request: ${confirmedRequest ?? 'Proposed action'}`, 'ok');
     const previousWrite = c.last_write_outcome;
     if (previousWrite?.status === 'uncertain' && previousWrite.idempotency_key !== action.idempotency_key) {
       c.status = 'ACTION_UNCERTAIN';

@@ -20,7 +20,7 @@ import {
 import { safeTokenEqual } from '../src/lib/auth';
 import { computeIssueBreakdown, computeRecoveryCounts, matchesRecoveryStage } from '../src/lib/stages';
 import { getCaseQueue, type QueueFilters } from '../src/lib/work-queue';
-import { outreachEvidence, resolutionSource } from '../src/lib/case-evidence';
+import { outreachEvidence, requestEvidence, resolutionSource } from '../src/lib/case-evidence';
 import { getDemoSession } from '../src/lib/demo-session';
 import { AddressDataUnavailableError, decodeCase, encodeCase } from '../src/lib/address-protection';
 import { GET as getAddressReview } from '../src/app/api/cases/[id]/address-review/route';
@@ -117,6 +117,9 @@ test('Exact date after a Sunday rejection is confirmed and written unchanged, in
   assert.equal(writes.length, 0);
   const confirmed = await send('Haan sahi hai');
   assert.deepEqual(writes, [{ date: '2026-12-28', slot: 'afternoon' }]);
+  const publicCase = sanitizeCase(confirmed.caseRecord);
+  assert.equal(requestEvidence(publicCase), 'Reattempt 2026-12-28 · afternoon');
+  assert.ok(publicCase.timeline.some((e) => e.detail === 'Confirmed request: Reattempt 2026-12-28 · afternoon'));
   assert.match(sanitizeCase(confirmed.caseRecord).messages.at(-1)!.text, /DLV12345678 2026-12-28 \(dopahar\)/);
   assert.equal((await processCaseReminder(c.conversation_id, { now })).reason, 'terminal_status_RESOLVED_REATTEMPT');
   assert.doesNotMatch(maskPiiInText('Call +91 98765-43210 on 2026-12-28'), /98765/);
@@ -1608,4 +1611,43 @@ test('Stale ineligible timers cannot crowd a due reminder out of the first batch
   assert.equal(sweep.reminders_sent, 1);
   assert.equal(sweep.skipped, 100);
   assert.equal((await store.getCase(caseRecord.conversation_id))?.status, 'REMINDER_SENT');
+});
+
+
+test('Hesitation and competing actions never confirm a pending write across locales', async () => {
+  setStoreForTests(new MemoryStore());
+  const now = new Date('2026-12-24T09:00:00Z');
+  const examples = [
+    ['en', 'Please send it tomorrow morning.', 'Yes, deliver tomorrow morning and cancel my order.'],
+    ['hinglish', 'Kal subah bhej do.', 'Haan bhej do, pakka nahi hai.'],
+    ['hi', 'यह ऑर्डर रद्द कीजिए।', 'हाँ, रद्द करें, अभी तय नहीं है।'],
+    ['ta', 'வேறு இடத்தில் வாங்கிவிட்டேன், ரத்து செய்.', 'ஆம், ரத்து செய்யுங்கள், இன்னும் முடிவு செய்யவில்லை.'],
+  ];
+  const attempted: string[] = [];
+  const client = new TmsClient({
+    apiKey: 'synthetic-consent-fixture',
+    disableWaitForTests: true,
+    fetchImpl: async (input, init) => {
+      const parts = new URL(String(input)).pathname.split('/');
+      const awb = parts[3];
+      if (init?.method === 'POST') attempted.push(parts.at(-1)!);
+      if (parts.at(-1) === 'reattempt') {
+        return Response.json({ awb, status: 'REATTEMPT_SCHEDULED', next_attempt: { date: '2026-12-25', slot: 'morning' } });
+      }
+      return Response.json({ awb, status: parts.at(-1) === 'rto' ? 'RTO_CONFIRMED' : 'NDR' });
+    },
+  });
+  const unsafe: string[] = [];
+  for (const [language, proposal, ambiguous] of examples) {
+    const { caseRecord } = await startConversationFromNdr(makeNdr({
+      customer: { name: 'Synthetic fixture', phone: '', preferred_language: language },
+    }), { source: 'demo', now });
+    const send = (text: string) => handleCustomerMessage(caseRecord.conversation_id, text, { tmsClientOverride: client, now });
+    assert.ok((await send(proposal)).caseRecord.pending_action, language);
+    const disputed = await send(ambiguous);
+    if (disputed.caseRecord.tms_action_confirmed || disputed.caseRecord.pending_action) unsafe.push(language);
+    const reply = await send('Yes, correct.');
+    if (reply.caseRecord.tms_action_confirmed && !unsafe.includes(language)) unsafe.push(language);
+  }
+  assert.deepEqual({ unsafe, attempted }, { unsafe: [], attempted: [] });
 });

@@ -747,7 +747,10 @@ export async function decideAgentTurn(text: string, ctx: AgentContext): Promise<
       || (pending.type === 'prepaid' && isNegatedPrepaid(trimmed));
     const affirmative = isAffirmativeForPending(trimmed, pending.type);
     const conditional = /\b(?:if|unless|maybe|agar|shayad)\b|अगर|यदि|शायद|என்றால்|ஒருவேளை/i.test(trimmed);
-    if (affirmative && conditional) {
+    const hesitant = /\b(?:not sure|haven'?t decided|need to decide|pakka nah(?:i|in)|tay nah(?:i|in))\b|तय\s*नहीं|पक्का\s*नहीं|முடிவு\s*செய்யவில்லை|உறுதியாகத்?\s*தெரியவில்லை/i.test(trimmed);
+    const competingRequest = (pending.type !== 'rto' && isRtoRequest(trimmed))
+      || (pending.type !== 'prepaid' && isPrepaidRequest(trimmed));
+    if (affirmative && (conditional || hesitant || competingRequest)) {
       return { kind: 'ask_followup', clearPending: true,
         reply: enforceNoForbiddenPromises(msgAskClarify(lang, c.reason_code), lang) };
     }
