@@ -35,9 +35,9 @@ import {
 import { IssuesDonutCard, RecoveryFlowHero } from '@/components/RecoveryHero';
 import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/components/case-status';
 import { ExceptionQueue, nextCaseStep } from '@/components/exception-queue';
-import type { QueueFilters } from '@/lib/work-queue';
+import { needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
 import { getReminderAction } from '@/lib/reminder-policy';
-import { outreachEvidence, resolutionSource } from '@/lib/case-evidence';
+import { outreachEvidence, requestEvidence, resolutionSource } from '@/lib/case-evidence';
 
 type SafeCase = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
 
@@ -72,13 +72,6 @@ const subscribeWorkspace = (callback: () => void) => {
 };
 const getWorkspaceMode = () => window.matchMedia(workspaceMedia).matches;
 const getServerWorkspaceMode = () => false;
-
-function getLatestCustomerMessage(c: SafeCase) {
-  for (let i = c.messages.length - 1; i >= 0; i--) {
-    if (c.messages[i].role === 'customer') return c.messages[i];
-  }
-  return null;
-}
 
 const EVENT_LABELS: Record<string, string> = {
   NDR_RECEIVED: 'Delivery exception received',
@@ -158,6 +151,11 @@ function deriveValidationSummary(c: SafeCase): { label: string; tone: 'ok' | 'wa
 }
 
 function getTmsStatusSummary(c: SafeCase): { label: string; tone: 'ok' | 'warn' | 'err' | 'muted' } {
+  if (c.opted_out) {
+    const event = c.timeline.findLast(({ event }) => event === 'TMS_OPT_OUT_CONFIRMED' || event === 'TMS_OPT_OUT_FAILED_LOCAL_KEPT');
+    if (event?.event === 'TMS_OPT_OUT_CONFIRMED') return { label: 'Opt-out recorded in TMS', tone: 'ok' };
+    if (event?.event === 'TMS_OPT_OUT_FAILED_LOCAL_KEPT') return { label: 'TMS opt-out unverified · Local block active', tone: 'warn' };
+  }
   const o = c.last_write_outcome;
   const dupVerified = c.timeline.some((e) => e.event === 'REATTEMPT_DUPLICATE_PREVENTED');
   if (!o && c.tms_action_confirmed && c.tms_next_attempt) return { label: 'Existing booking verified in TMS', tone: 'ok' };
@@ -175,19 +173,6 @@ function getTmsStatusSummary(c: SafeCase): { label: string; tone: 'ok' | 'warn' 
     return { label: `Uncertain (${ACTION_LABELS[o.action] || o.action}) — verify in TMS before retry`, tone: 'err' };
   }
   return { label: o.status === 'skipped_policy' ? 'Write blocked by policy' : 'TMS rejected the request', tone: 'err' };
-}
-
-function getCaseRequestLabel(c: SafeCase): string {
-  if (c.opted_out) return 'Stop sending messages';
-  if (c.pending_action) return c.pending_action.summary_text ?? 'Awaiting confirmation';
-  if (c.tms_action_confirmed) {
-    const action = c.last_write_outcome?.action;
-    if (action === 'address_update') return 'Correct the delivery address';
-    if (action === 'prepaid') return 'Switch to prepaid payment';
-    if (action === 'rto') return 'Return the shipment to sender';
-    if (c.tms_next_attempt) return `Reattempt ${c.tms_next_attempt.date} · ${c.tms_next_attempt.slot}`;
-  }
-  return getLatestCustomerMessage(c)?.text ?? 'No reply yet';
 }
 
 function formatDuration(elapsed: number): string {
@@ -403,6 +388,9 @@ export default function DeliveryExceptionsPage() {
   );
   const drawerRef = useDialogFocus<HTMLElement>(Boolean(selected && !wideWorkspace));
   const tmsResult = selected ? getTmsStatusSummary(selected) : null;
+  const requiresAttention = selected ? needsCaseAttention(selected) : false;
+  const source = selected && !selected.pending_action && selected.status !== 'ACTION_UNCERTAIN'
+    ? resolutionSource(selected) : 'Unknown';
   const customerConfirmation = selected ? deriveConfirmationLabel(selected) : null;
   const operatorText = selected ? operatorDrafts[selected.conversation_id] || '' : '';
   const reminder = selected ? getReminderAction(selected, nowMs) : null;
@@ -631,17 +619,18 @@ export default function DeliveryExceptionsPage() {
             </div>
 
             <div className="case-evidence" key={`evidence-${selected.conversation_id}`}>
-              <div className="case-next-step">
+              <div className={`case-next-step ${requiresAttention ? 'case-next-step-priority' : ''}`}>
                 <div>
-                  <span className="case-evidence-label">Next step</span>
+                  <span className="case-evidence-label">{requiresAttention ? "Ops attention · Next step" : "Next step"}</span>
                   <p className="mt-0.5 text-sm font-semibold text-slate-950">{nextCaseStep(selected)}</p>
                 </div>
               </div>
               <div className="case-evidence-grid">
-                <Evidence label={selected.pending_action ? 'Proposed action' : 'Customer request'} value={getCaseRequestLabel(selected)} />
+                <Evidence label={selected.pending_action ? 'Proposed action' : 'Customer request'} value={requestEvidence(selected)} />
                 <Evidence label="Customer confirmation" value={customerConfirmation?.label} tone={customerConfirmation?.tone} />
-                <Evidence label="Latest TMS write" value={tmsResult?.label} tone={tmsResult?.tone} />
-                <Evidence label="Final delivery" value={selected.final_delivery_status === 'DELIVERED' ? 'Delivered' : selected.final_delivery_status === 'RTO' ? 'Returned to origin' : 'Awaiting delivery evidence'} tone={selected.final_delivery_status ? 'ok' : 'muted'} />
+                <Evidence label="Latest TMS write" value={tmsResult?.label} tone={tmsResult?.tone}
+                  detail={source === 'Unknown' ? undefined : source} />
+                <Evidence label="Final delivery" value={selected.final_delivery_status === 'DELIVERED' ? 'Delivered' : selected.final_delivery_status === 'RTO' ? 'Returned to origin' : 'Awaiting delivery evidence'} tone={selected.final_delivery_status === 'DELIVERED' ? 'ok' : selected.final_delivery_status === 'RTO' ? 'warn' : 'muted'} />
               </div>
             </div>
 
@@ -1456,13 +1445,14 @@ export default function DeliveryExceptionsPage() {
   );
 }
 
-function Evidence({ label, value, tone = 'muted' }: {
-  label: string; value?: string; tone?: 'ok' | 'warn' | 'err' | 'muted';
+function Evidence({ label, value, detail, tone = 'muted' }: {
+  label: string; value?: string; detail?: string; tone?: 'ok' | 'warn' | 'err' | 'muted';
 }) {
   return (
     <div className={`case-evidence-tile case-evidence-${tone}`}>
       <span className="case-evidence-label">{label}</span>
       <p className="mt-0.5 break-words text-xs font-semibold">{value}</p>
+      {detail && <p className="mt-1 break-words text-[11px] leading-snug">{detail}</p>}
     </div>
   );
 }

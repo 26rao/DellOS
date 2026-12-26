@@ -210,6 +210,11 @@ body {
   border-radius: 0.38rem;
   background: #edf4ff;
 }
+.case-next-step-priority {
+  border-left-color: #b45309;
+  background: #fff8e9;
+  color: #774512;
+}
 .case-evidence-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
