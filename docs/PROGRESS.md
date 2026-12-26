@@ -2,6 +2,13 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Hosted judge follow-up
+
+- Started from clean `main` at `ed3be99`. Public health reported both Production keys configured, reachable Redis and enabled evaluator hooks. The landing page and mock documentation were reachable. Repeated attempts to provision a fresh competition mock tenant returned HTTP 500 from the upstream API, and public test creation returned 502. Scheduled intake and follow-up activity still require authenticated scheduler evidence.
+- New English, Hinglish, Hindi and Tamil examples cover competing actions and hesitation in a confirmation. The agent asks for clarification and clears the old proposal before any write. Guard, privacy and evaluator response contracts are preserved.
+- The operator workspace now surfaces the recorded request, TMS resolution source and ops priority. It distinguishes confirmed TMS opt-out from a local block and distinguishes final return from delivery. The before-and-after Chrome checks used the same synthetic scenarios at desktop and 390px touch. Reduced motion, Escape, case priority, History, owner-only address review, exact loopback TMS read-back and evaluator STOP all passed.
+- Typecheck, 50 tests and production build passed. The supplied 300-case file matches the pilot pack and produced 285 passes, zero failures and 15 STOP-policy conflicts. The two-page discovery note remains unchanged.
+
 ## Scheduler readiness follow-up
 
 - Started from clean `main` at `f2d1d41`. Re-read the pilot brief and verified the discovery note source still matches the two-page Chrome print. At the start of the review, public health reported reachable shared Redis and enabled evaluator hooks, with address protection and the polling key both absent.
