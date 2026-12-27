@@ -15,11 +15,25 @@ Multilingual cash-on-delivery exception recovery workspace that turns failed del
 
 </div>
 
+![DellOS Operations Console](docs/screenshots/dashboard.png)
+
 ## 1. Product overview
 
 DellOS handles failed cash-on-delivery (COD) attempts end to end: it ingests Non-Delivery Reports (NDRs) from the competition mock TMS, engages customers in a simulated multilingual web chat, validates structured outcomes on the server, writes confirmed actions back idempotently, and gives operations teams priority triage, audit timelines, and human takeover.
 
 Opening the dashboard immediately displays a calm deep-navy sidebar, light operations canvas, KPI cards, **Recovery activity** chart, **Operations brief**, **NDR reason distribution**, **Cases by city**, and a **14-case read-only synthetic baseline** (`src/lib/workspace-seed.ts`) so visitors immediately see how every workflow works. The baseline is strictly separate from live session cases and opt-in **Explore Demo Cases** (`sandbox_example: true`).
+
+### Product screenshots
+
+| Operations console | Explore Demo Cases |
+|---|---|
+| ![DellOS operations console](docs/screenshots/dashboard.png) | ![Explore Demo Cases modal](docs/screenshots/explore-demo-modal.png) |
+| Operational overview with KPIs, recovery activity, and breakdowns | Optional isolated demonstration cases excluded from KPIs and sweeps |
+
+| Shared showcase | Customer conversation |
+|---|---|
+| ![Verified showcase recording](docs/screenshots/showcase-reattempt.png) | ![Simulated customer web chat](docs/screenshots/customer-chat.png) |
+| Sanitized mock-TMS recording and activity timeline | Labeled multilingual web chat simulation |
 
 ## 2. Problem and users
 
