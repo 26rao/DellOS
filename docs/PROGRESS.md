@@ -14,7 +14,14 @@
 - **Documentation suite completed:** Polished `README.md`, `ARCHITECTURE.md` (7 Mermaid diagrams), `docs/security.md`, `docs/deployment.md`, `docs/api-contracts.md`, `docs/engineering-decisions.md`, `docs/testing.md`, `CHANGELOG.md`, `CONTRIBUTING.md`. All 14 configurable env vars match `.env.example`.
 - **GitHub & security audit:** `https://github.com/26rao/DellOS` is **`public`**, created **`2026-12-21T14:22:33Z`** (`19:52:33 IST`, after brief unlock), no `LICENSE` file. Working tree and full history secret scans returned zero real credentials (only synthetic `Bearer sk-secret-12345` in `tests/integration.test.ts:387,392`).
 - **Pre-release hosted health:** `https://dellos-ndr-rescue.vercel.app/api/health` returned `ok: true`, `storage_backend: "upstash-redis"`, `storage_reachable: true`, `redis_rate_limiter: "upstash-redis"`, `eval_hooks_enabled: true`, `address_protection_configured: true`, `tms_poll_configured: true`, `cron_secret_configured: true`, `webhook_secret_configured: true`, `llm_fallback_configured: false`.
-- **Known limits / unimplemented:** Outbound voice bonus not implemented; no live third-party LLM; real WhatsApp, payment receipts, and final POD feed unavailable in mock TMS. Live post-deploy checks recorded below after push.
+- **Live hosted verification of commit `a079daa` (`https://dellos-ndr-rescue.vercel.app`, 2026-12-27):**
+  - `/` serves **Explore Demo Cases** (`true`) and no longer serves `"Load practice cases"` (`false`).
+  - `/api/health` returned HTTP `200`, `ok: true`, all required flags `true`, `upstash-redis` reachable, `llm_fallback_configured: false`.
+  - Session A started with `0` cases; explicit `POST /api/tms/examples` loaded `6` cases (`all sandbox_example: true`). `GET /api/metrics` returned `total_cases: 0, contacted_count: 0, resolved_count: 0, rescued_pct: null, total_estimated_cost_inr: 0`. `POST /api/cases/{id}/reminder` on a waiting demo case returned `{ action: "skipped", reason: "sandbox_example" }`.
+  - Session B saw `0` cases and received HTTP `404` on both `GET` and `PATCH` against Session A's case ID. Zero raw 10-digit phone numbers appeared in `/api/cases`.
+  - Exact evaluator hooks against a fresh disposable organizer mock-TMS tenant: reattempt returned exact keys (`conversation_id`, `messages[{text}]`) and independent TMS read-back confirmed `REATTEMPT_SCHEDULED` (`2026-12-28`, `morning`); `STOP` returned `{ messages: [] }` and independent TMS read-back confirmed `opted_out: true`; `leaked_key: false` on both.
+  - **Not verified in this session:** live QStash delivery logs / `CRON_SECRET`-authenticated `/api/cron/poll` & `/api/cron/reminders` execution bodies (no dashboard access or secret provided), and live hosted browser visual/console check (local production build screenshot pass had `0` console exceptions).
+- **Known limits / unimplemented:** Outbound voice bonus not implemented; no live third-party LLM; real WhatsApp, payment receipts, and final POD feed unavailable in mock TMS.
 
 ## Final competition audit (local, 2026-12-27)
 
