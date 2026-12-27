@@ -1,5 +1,12 @@
 # DellOS takeover verification
 
+## Seeded baseline view, doc sync & screenshot cleanup (2026-12-27)
+
+- Added `src/lib/workspace-seed.ts` with 14 permanently checked-in read-only synthetic baseline cases (all 5 NDR reasons, 4 languages, 6 cities, 8 brands, active + history workflows, `final_delivery_status: null` so Rescue rate remains honestly `Unavailable`).
+- Wired into `src/app/page.tsx` and `src/components/exception-queue.tsx`: rendered client-side when a session has zero live non-example operational cases; never written to Redis/SQLite, never enters `/api/cases`, `/api/metrics`, evaluator routes, or scheduler sweeps, and kept strictly separate from opt-in **Explore Demo Cases** (`sandbox_example: true`). Clicking a seeded case skips `/api/cases/seed_...` fetches, preserves selection across 10s polls, and shows read-only conversation, evidence, and timeline.
+- Removed `docs/screenshots/` from the repository via `git rm -r docs/screenshots` and removed all references to `docs/screenshots/` from `README.md` and `CHANGELOG.md`.
+- Updated `README.md`, `ARCHITECTURE.md`, `docs/engineering-decisions.md`, `CHANGELOG.md`, and `docs/PROGRESS.md` to reflect the unified deep-navy sidebar + light dashboard UI, chart polish, removed screenshots folder, and 14-case read-only baseline.
+
 ## Final engineering, documentation, security & release pass (2026-12-27)
 
 - **Baseline:** Started from `main` at `8235983` with uncommitted STOP-evaluation work (`eval/stop-policy.ts`, `eval/run-eval.ts`, `tests/integration.test.ts`, `docs/PROGRESS.md`). Full backup saved outside repo at `scratch/backup_20261227_pre_release`.

@@ -211,6 +211,7 @@ export function ExceptionQueue({
                     </span>
                     <span className="mt-0.5 block truncate text-xs text-slate-600">{c.brand} · {REASON_LABELS[c.reason_code] ?? c.reason_code}{c.address?.city?.trim() ? ` · ${c.address.city.trim()}` : ''}</span>
                     {c.sandbox_example && <span className="mt-0.5 block text-[11px] text-teal-800">Sandbox example</span>}
+                    {c.conversation_id.startsWith('seed_') && <span className="mt-0.5 block text-[11px] text-slate-500">Sample baseline · read-only</span>}
                   </span>
                   <span className={`queue-status justify-self-start rounded-full border px-2 py-0.5 text-[11px] font-semibold ${status.cls}`}>
                     {c.human_takeover && !c.opted_out ? 'Human takeover' : status.label}

@@ -48,6 +48,10 @@ import { describeReminder, getReminderAction } from '@/lib/reminder-policy';
 import { outreachEvidence, requestEvidence, resolutionSource, summarizeOperations } from '@/lib/case-evidence';
 import { formatInr, formatIst } from '@/lib/display-format';
 import { exampleLimit } from '@/lib/sandbox-examples';
+import { computeMetrics } from '@/lib/metrics';
+import { isSeededCase, WORKSPACE_SEED_CASES } from '@/lib/workspace-seed';
+
+const SEEDED_METRICS = computeMetrics(WORKSPACE_SEED_CASES as unknown as ConversationCase[]);
 
 type SafeCase = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
 
@@ -296,7 +300,7 @@ export default function DeliveryExceptionsPage() {
           setSelectedId(ownedCase.conversation_id);
           setQueueFilters({ ...initialQueue, view: isCaseHistory(ownedCase) ? 'history' : 'active' });
         } else setCaseLinkUnavailable(true);
-      } else setSelectedId((prev) => prev && cJson.cases.some((x) => x.conversation_id === prev) ? prev : null);
+      } else setSelectedId((prev) => prev && (isSeededCase(prev) || cJson.cases.some((x) => x.conversation_id === prev)) ? prev : null);
     } catch (err) {
       if (version === requestVersion.current) {
         setLoadError(err instanceof Error ? err.message : 'Unable to reach the DellOS server.');
@@ -400,7 +404,17 @@ export default function DeliveryExceptionsPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [closeCase]);
 
-  const operationalCases = useMemo(() => allCases.filter((c) => !c.sandbox_example), [allCases]);
+  const liveOperationalCases = useMemo(() => allCases.filter((c) => !c.sandbox_example), [allCases]);
+  const usingBaseline = liveOperationalCases.length === 0;
+  const operationalCases = useMemo<SafeCase[]>(
+    () => (usingBaseline ? [...WORKSPACE_SEED_CASES] : liveOperationalCases),
+    [usingBaseline, liveOperationalCases],
+  );
+  const queueCases = useMemo<SafeCase[]>(
+    () => (usingBaseline ? [...allCases.filter((c) => c.sandbox_example), ...WORKSPACE_SEED_CASES] : allCases),
+    [usingBaseline, allCases],
+  );
+  const displayMetrics = usingBaseline ? SEEDED_METRICS : metrics;
   const stageCounts = useMemo(() => computeRecoveryCounts(operationalCases), [operationalCases]);
   const examplesLoaded = examplesCount !== null || allCases.filter((c) => c.sandbox_example).length >= exampleLimit;
   const issueBreakdown = useMemo(() => computeIssueBreakdown(operationalCases), [operationalCases]);
@@ -419,10 +433,11 @@ export default function DeliveryExceptionsPage() {
     openQueue({ stage, view: stage === 'needs_attention' ? 'attention' : stage ? 'all' : 'active' }, keyboard);
   };
 
-  const selectedSummary = allCases.find((c) => c.conversation_id === selectedId);
+  const selectedSummary = queueCases.find((c) => c.conversation_id === selectedId);
   const summaryUpdatedAt = selectedSummary?.updated_at;
+  const selectedIsSeeded = isSeededCase(selectedId);
   useEffect(() => {
-    if (!selectedId) return;
+    if (!selectedId || selectedIsSeeded) return;
     const controller = new AbortController();
     void fetch(`/api/cases/${selectedId}`, { cache: 'no-store', signal: controller.signal })
       .then(async (response) => {
@@ -432,7 +447,7 @@ export default function DeliveryExceptionsPage() {
       })
       .catch(() => { /* The case summary remains available if the transcript cannot be loaded. */ });
     return () => controller.abort();
-  }, [selectedId, summaryUpdatedAt]);
+  }, [selectedId, selectedIsSeeded, summaryUpdatedAt]);
   const selected = selectedSummary && selectedDetail?.conversation_id === selectedSummary.conversation_id &&
     selectedDetail.updated_at >= selectedSummary.updated_at ? selectedDetail : selectedSummary ?? null;
   const drawerRef = useDialogFocus<HTMLElement>(Boolean(selected && !wideWorkspace));
@@ -633,39 +648,47 @@ export default function DeliveryExceptionsPage() {
 
             {/* Action Bar */}
             <div className="case-workspace-actions">
-              {selected.human_takeover ? (
-                <button
-                  disabled={busy || selected.opted_out}
-                  onClick={() => void handleTakeover(false)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
-                >
-                  <UserCheck className="h-3.5 w-3.5" /> Resume automation
-                </button>
+              {selectedIsSeeded ? (
+                <p className="text-xs text-slate-600">
+                  <strong>Read-only sample case</strong> — preloaded so the workspace is never empty. Use <strong>Create test case</strong> or <strong>Explore Demo Cases</strong> for live interactive actions.
+                </p>
               ) : (
-                <button
-                  disabled={busy || selected.opted_out}
-                  onClick={() => void handleTakeover(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
-                >
-                  <Hand className="h-3.5 w-3.5" /> Take over
-                </button>
+                <>
+                  {selected.human_takeover ? (
+                    <button
+                      disabled={busy || selected.opted_out}
+                      onClick={() => void handleTakeover(false)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      <UserCheck className="h-3.5 w-3.5" /> Resume automation
+                    </button>
+                  ) : (
+                    <button
+                      disabled={busy || selected.opted_out}
+                      onClick={() => void handleTakeover(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      <Hand className="h-3.5 w-3.5" /> Take over
+                    </button>
+                  )}
+                  <button
+                    disabled={busy || reminder?.action === 'skipped'}
+                    onClick={() => void handleReminder()}
+                    aria-describedby={reminderNote ? 'case-reminder-note' : undefined}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <Bell className="h-3.5 w-3.5" />
+                    {selected.reminder_sent ? 'Hand off to ops' : 'Send reminder'}
+                  </button>
+                  <Link
+                    href={`/chat?caseId=${selected.conversation_id}`}
+                    className="ops-primary ml-auto"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" /> Customer chat
+                  </Link>
+                  {reminderNote && <p id="case-reminder-note" className="basis-full text-xs text-slate-600">{reminderNote}</p>}
+                </>
               )}
-              <button
-                disabled={busy || reminder?.action === 'skipped'}
-                onClick={() => void handleReminder()}
-                aria-describedby={reminderNote ? 'case-reminder-note' : undefined}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
-              >
-                <Bell className="h-3.5 w-3.5" />
-                {selected.reminder_sent ? 'Hand off to ops' : 'Send reminder'}
-              </button>
-              <Link
-                href={`/chat?caseId=${selected.conversation_id}`}
-                className="ops-primary ml-auto"
-              >
-                <ExternalLink className="h-3.5 w-3.5" /> Customer chat
-              </Link>
-              {reminderNote && <p id="case-reminder-note" className="basis-full text-xs text-slate-600">{reminderNote}</p>}
             </div>
 
             <div className="case-evidence" key={`evidence-${selected.conversation_id}`}>
@@ -769,16 +792,18 @@ export default function DeliveryExceptionsPage() {
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleSendOperator();
                       }}
-                      disabled={selected.opted_out || busy}
+                      disabled={selectedIsSeeded || selected.opted_out || busy}
                       placeholder={
-                        selected.opted_out
-                          ? 'Blocked — customer sent STOP'
-                          : 'Write a manual operator reply (promise guard active)'
+                        selectedIsSeeded
+                          ? 'Read-only sample case'
+                          : selected.opted_out
+                            ? 'Blocked — customer sent STOP'
+                            : 'Write a manual operator reply (promise guard active)'
                       }
                       className="ops-field min-w-0 flex-1 disabled:opacity-50"
                     />
                     <button
-                      disabled={selected.opted_out || !operatorText.trim() || busy}
+                      disabled={selectedIsSeeded || selected.opted_out || !operatorText.trim() || busy}
                       onClick={() => void handleSendOperator()}
                       className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
                     >
@@ -1189,7 +1214,7 @@ export default function DeliveryExceptionsPage() {
               <h1>Delivery exceptions</h1>
               <p className="control-disclosure">
                 <span className="control-disclosure-pill">Public sandbox</span>
-                <span>No login · Customer chat is simulated · Mock TMS write-back</span>
+                <span>{usingBaseline ? 'Showing 14 seeded baseline cases (synthetic) · ' : ''}No login · Customer chat is simulated · Mock TMS write-back</span>
               </p>
             </div>
           </header>
@@ -1219,15 +1244,15 @@ export default function DeliveryExceptionsPage() {
             <KpiCard
               label="Simulated outreach"
               value={
-                metrics
-                  ? metrics.total_cases > 0
-                    ? `${metrics.contacted_count} / ${metrics.total_cases}`
+                displayMetrics
+                  ? displayMetrics.total_cases > 0
+                    ? `${displayMetrics.contacted_count} / ${displayMetrics.total_cases}`
                     : '0'
                   : '—'
               }
               meta={
-                metrics && metrics.contacted_pct !== null
-                  ? `${metrics.contacted_pct}% simulated outbound`
+                displayMetrics && displayMetrics.contacted_pct !== null
+                  ? `${displayMetrics.contacted_pct}% simulated outbound`
                   : 'No cases yet'
               }
               definition="Cases with at least one simulated outbound agent or operator message."
@@ -1236,10 +1261,10 @@ export default function DeliveryExceptionsPage() {
             />
             <KpiCard
               label="Conversations resolved"
-              value={metrics ? `${metrics.resolved_count}` : '—'}
+              value={displayMetrics ? `${displayMetrics.resolved_count}` : '—'}
               meta={
-                metrics
-                  ? `${metrics.tms_confirmed_count} TMS confirmed`
+                displayMetrics
+                  ? `${displayMetrics.tms_confirmed_count} TMS confirmed`
                   : '—'
               }
               definition="Conversation reached a terminal state (TMS update confirmed, opted out, or closed politely)."
@@ -1248,27 +1273,27 @@ export default function DeliveryExceptionsPage() {
             />
             <KpiCard
               label="Rescue rate"
-              value={metrics?.delivery_data_available ? `${metrics.rescued_pct}%` : 'Unavailable'}
+              value={displayMetrics?.delivery_data_available ? `${displayMetrics.rescued_pct}%` : 'Unavailable'}
               meta={
-                metrics?.delivery_data_available
+                displayMetrics?.delivery_data_available
                   ? 'Delivered ÷ with POD'
                   : 'No final delivery evidence'
               }
               definition="Actual delivered shipments divided by shipments with final POD status. Reschedules are never counted as delivered."
               icon={<AlertCircle className="h-3.5 w-3.5 text-slate-500" />}
               accent="muted"
-              muted={!metrics?.delivery_data_available}
+              muted={!displayMetrics?.delivery_data_available}
             />
             <KpiCard
               label="Time to resolve"
               value={
-                metrics && metrics.median_time_to_resolve_minutes !== null
-                  ? metrics.median_time_to_resolve_minutes < 1 ? '<1 min' : `${metrics.median_time_to_resolve_minutes} min`
+                displayMetrics && displayMetrics.median_time_to_resolve_minutes !== null
+                  ? displayMetrics.median_time_to_resolve_minutes < 1 ? '<1 min' : `${displayMetrics.median_time_to_resolve_minutes} min`
                   : '—'
               }
               meta={
-                metrics && metrics.avg_time_to_resolve_minutes !== null
-                  ? `Median · Avg ${metrics.avg_time_to_resolve_minutes} min`
+                displayMetrics && displayMetrics.avg_time_to_resolve_minutes !== null
+                  ? `Median · Avg ${displayMetrics.avg_time_to_resolve_minutes} min`
                   : 'No resolved cases yet'
               }
               definition="Median minutes from case creation until conversation reached a terminal resolution."
@@ -1294,12 +1319,12 @@ export default function DeliveryExceptionsPage() {
             </div>
           )}
 
-          <div className={wideWorkspace && allCases.length > 0 ? 'ops-workbench control-workbench' : 'min-w-0 control-workbench'}>
-            <ExceptionQueue cases={allCases} filters={queueFilters} changeFilters={changeFilters}
+          <div className={wideWorkspace && queueCases.length > 0 ? 'ops-workbench control-workbench' : 'min-w-0 control-workbench'}>
+            <ExceptionQueue cases={queueCases} filters={queueFilters} changeFilters={changeFilters}
               selectedId={selectedId} loading={loading} loadError={loadError} now={nowMs}
               onOpen={openCase} onCreate={() => setShowCreateTestModal(true)} onLoadExamples={() => { setExamplesError(null); setShowDemoModal(true); }}
               loadingExamples={examplesLoading} examplesFailed={Boolean(examplesError)} />
-            {wideWorkspace && allCases.length > 0 && (caseWorkspace ?? (
+            {wideWorkspace && queueCases.length > 0 && (caseWorkspace ?? (
               <section className="ops-surface case-workspace-placeholder" aria-labelledby="workspace-placeholder">
                 <div className="workspace-empty-icon"><MessageSquare className="size-6" aria-hidden="true" /></div>
                 <h2 id="workspace-placeholder">Case workspace</h2>
@@ -1307,7 +1332,7 @@ export default function DeliveryExceptionsPage() {
               </section>
             ))}
           </div>
-          {(!wideWorkspace || !allCases.length) && caseWorkspace}
+          {(!wideWorkspace || !queueCases.length) && caseWorkspace}
 
 
         </main>

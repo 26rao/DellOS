@@ -16,13 +16,13 @@
 - **Trade-offs:** Strict evaluator reports `285` pass / `15` conflicts rather than `300/300`.
 - **Consequences:** Documented in `eval/stop-policy.ts`, `docs/discovery.md`, `README.md`, and `docs/PROGRESS.md`.
 
-## ADR-003: Dual Example Systems (Static Showcase + Isolated Opt-In Demo Cases)
-- **Context:** Judges need instant proof of verified outcomes without creating noise in operational KPIs or triggering automated reminders/handoffs.
-- **Alternatives:** (a) Auto-seed practice records into the default queue; (b) Mix practice records into KPIs and scheduler sweeps; (c) Separate static showcase projections from opt-in, isolated `sandbox_example: true` demo cases.
-- **Decision:** Keep `/showcase/[slug]` static and reviewed, put interactive mock-TMS examples behind an explicit **Explore Demo Cases** modal (`POST /api/tms/examples`), and exclude `sandbox_example: true` from `computeMetrics` and `getReminderAction`/`processAllDueReminders`.
-- **Rationale:** Clean empty operational console on arrival, instant read-only evidence via Shared Showcase, and safe interactive demos that cannot distort KPIs or trigger background writes.
-- **Trade-offs:** Slightly more state gating (`sandbox_example` flag checked in metrics and reminder policy).
-- **Consequences:** Verified by regression tests in `tests/integration.test.ts`.
+## ADR-003: Three Separate Sample Surfaces (14-Case Baseline + Static Showcase + Opt-In Demo Cases)
+- **Context:** Visitors opening the demo URL expect to see a realistic populated operations dashboard immediately, while judges also need instant read-only TMS proof and isolated interactive mock-TMS cases that never pollute real KPIs or scheduler sweeps.
+- **Alternatives:** (a) Auto-seed fake rows into Upstash Redis/SQLite on every visit; (b) Mix `sandbox_example: true` demo cases into operational KPIs and charts; (c) Keep three cleanly separated layers.
+- **Decision:** Keep a checked-in 14-case read-only synthetic baseline (`src/lib/workspace-seed.ts`, client-side only when a session has zero live non-example cases), static reviewed `/showcase/[slug]` captures, and opt-in **Explore Demo Cases** (`POST /api/tms/examples`, `sandbox_example: true`) excluded from KPIs, charts, and `processAllDueReminders`.
+- **Rationale:** Zero Redis/SQLite bloat, zero risk to `GET /api/cases`, `GET /api/metrics`, `POST /api/eval/*`, or cron jobs, and zero mixing between synthetic baseline records and interactive demo cases.
+- **Trade-offs:** Seeded baseline cases are read-only until the user creates a live test case or clicks **Explore Demo Cases**.
+- **Consequences:** Verified by client-side separation in `src/app/page.tsx` and backend isolation tests in `tests/integration.test.ts`.
 
 ## ADR-004: Upstash Redis REST + Atomic Lua Limiter (Fail-Closed in Production)
 - **Context:** Mock TMS enforces 30 requests/minute/key across all callers. Vercel serverless executes multiple ephemeral instances where in-memory limiters drift.

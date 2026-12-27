@@ -38,7 +38,9 @@ flowchart LR
 
 ---
 
-## 3. Component Architecture Diagram
+## 3. UI Shell & Component Architecture Diagram
+
+The console pairs a calm deep-navy sidebar (`#0f1f38`, `14.25rem` on `≥1024px` with labeled `OPERATIONS` and `WORKSPACE` groups) against a crisp light canvas (`#f4f6fa`). The desktop topbar displays a breadcrumb (`≥1360px`), search, and actions without repeating the sidebar logo; mobile keeps a single `DellOS` mark in the compact header and drawer. `Recovery activity`, `Operations brief`, `NDR reason distribution`, and `Cases by city` all share unified white hairline-bordered card surfaces and read exclusively from `operationalCases` (excluding `sandbox_example: true`).
 
 ```mermaid
 flowchart TB
@@ -105,7 +107,7 @@ flowchart TB
 | Persistence | `src/lib/store.ts` | Upstash Redis REST, `node:sqlite`, and `MemoryStore` adapters; leases, poll cursor, processed-event set, opted-out phone set, ephemeral tenant keys (24h TTL on Redis). |
 | Auth & isolation | `src/lib/demo-session.ts`, `src/lib/auth.ts` | HttpOnly `dellos_demo_session` cookie scoping, cross-site check, public rate budgets, timing-safe `CRON_SECRET`/`WEBHOOK_SECRET` checks. |
 | Metrics & queue | `src/lib/metrics.ts`, `src/lib/work-queue.ts`, `src/lib/stages.ts`, `src/lib/case-evidence.ts` | Operational KPIs (excluding `sandbox_example`), priority sorting, Active/History separation, overlapping recovery stages, neutral evidence labels. |
-| Example systems | `src/lib/sandbox-examples.ts`, `src/lib/showcase.ts`, `src/lib/showcase-cases.json` | Isolated mock-TMS practice loader (`Explore Demo Cases`) and static reviewed showcase projections. |
+| Example & baseline systems | `src/lib/workspace-seed.ts`, `src/lib/sandbox-examples.ts`, `src/lib/showcase.ts`, `src/lib/showcase-cases.json` | Permanently checked-in 14-case read-only UI baseline (zero DB/TMS writes), isolated mock-TMS practice loader (`Explore Demo Cases`), and static reviewed showcase projections. |
 
 ---
 
@@ -254,6 +256,7 @@ Key application routes: `/api/cases`, `/api/cases/[id]` (`GET`/`PATCH`), `/api/c
 - Cases, brand configurations, metrics, searches, and practice examples are scoped to that session via `scopedKey(id, demoSessionId)` and Redis per-session sets (`dellos:cases:<sessionId>`) or SQLite `json_extract`.
 - `sandbox_example: true` cases are additionally excluded from `computeMetrics` (`src/lib/metrics.ts`) and `getReminderAction` / `processAllDueReminders` (`src/lib/reminder-policy.ts`, `src/lib/orchestrator.ts`) so isolated demos never pollute operational KPIs or automated sweeps.
 - Static showcase slugs (`/showcase/reattempt`, `/showcase/prepaid`, `/showcase/rto`) are read from `src/lib/showcase-cases.json` and cannot address `/api/cases/{id}`.
+- The 14-case read-only UI baseline (`src/lib/workspace-seed.ts`, IDs prefixed `seed_`) is rendered client-side only when a session has zero real non-example operational cases (`liveOperationalCases.length === 0`). It never writes to Redis/SQLite, never enters `/api/cases` or `/api/metrics`, never fires scheduler/TMS calls, and never mixes with `sandbox_example: true` demo cases. Once a visitor creates a live operational case, their real session cases and `/api/metrics` replace the baseline in KPIs and charts.
 
 ---
 
@@ -456,7 +459,7 @@ flowchart LR
 | Strict silent STOP | Fully satisfies client brief ("must not be messaged again"). | Conflicts with 15 pilot fixtures expecting one confirmation message. |
 | Upstash Redis REST + `node:sqlite` | Zero external DB driver deps; serverless-safe across Vercel instances; easy local setup. | No ad-hoc SQL reporting over production Redis; key scans use session sets. |
 | Fixed-window Lua rate limiter | Atomic, cross-instance, zero external deps. | Boundary bursts can briefly cluster across window rollover (standard fixed-window trade-off). |
-| Separate static showcase + opt-in demo loader | Fresh judges see instant read-only proof without polluting live metrics or scheduler sweeps. | Showcase snapshots are historical rather than live TMS reads. |
+| Separate static showcase + UI baseline + opt-in demo loader | First-time visitors immediately see a realistic 14-case dashboard, instant read-only TMS proof, and safe interactive mock-TMS demos without polluting live KPIs, Redis, or scheduler sweeps. | Baseline records are read-only synthetic snapshots; showcase captures are historical rather than live TMS reads. |
 
 ---
 
