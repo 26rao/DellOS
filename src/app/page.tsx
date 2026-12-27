@@ -934,7 +934,10 @@ export default function DeliveryExceptionsPage() {
   return (
     <div className="control-center flex min-h-screen overflow-x-clip text-slate-900">
       <aside className="control-rail" aria-label="DellOS">
-        <div className="control-brand" title="DellOS"><PackageOpen aria-hidden="true" /></div>
+        <div className="control-rail-brand">
+          <div className="control-brand"><PackageOpen aria-hidden="true" /></div>
+          <ProductBrand />
+        </div>
         <nav aria-label="Operations navigation">
           <a href="#main-content" aria-current="page" aria-label="Delivery exceptions" title="Delivery exceptions">
             <Inbox aria-hidden="true" />
@@ -960,7 +963,7 @@ export default function DeliveryExceptionsPage() {
           <div ref={mobileNavRef} role="dialog" aria-modal="true" aria-label="Operations navigation"
             className="w-64 bg-white p-4 shadow-xl motion-safe:animate-[dellosFadeIn_180ms_ease-out]">
             <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3">
-              <span className="text-sm font-semibold">DellOS Operations</span>
+              <ProductBrand />
               <button onClick={() => setMobileNavOpen(false)} className="rounded p-1 hover:bg-slate-100" aria-label="Close navigation">
                 <X className="h-4 w-4" />
               </button>
@@ -1002,13 +1005,16 @@ export default function DeliveryExceptionsPage() {
         <header className="control-topbar">
           <div className="control-topbar-inner">
             <div className="control-heading">
-              <button type="button" className="ops-icon-button control-mobile-menu"
-                onClick={() => setMobileNavOpen(true)} aria-label="Open menu" aria-expanded={mobileNavOpen}>
-                <Menu className="size-5" aria-hidden="true" />
-              </button>
-              <div>
-                <div className="control-product"><span>DellOS</span><span aria-hidden="true">/</span> NDR Recovery</div>
+              <div className="control-identity">
+                <button type="button" className="ops-icon-button control-mobile-menu"
+                  onClick={() => setMobileNavOpen(true)} aria-label="Open menu" aria-expanded={mobileNavOpen}>
+                  <Menu className="size-5" aria-hidden="true" />
+                </button>
+                <ProductBrand />
+              </div>
+              <div className="control-page-context">
                 <h1>Delivery exceptions</h1>
+                <p className="control-disclosure"><span>Public sandbox</span> <span>No login · Customer chat is simulated</span></p>
               </div>
             </div>
 
@@ -1134,7 +1140,6 @@ export default function DeliveryExceptionsPage() {
                 {examplesLoading ? 'Loading examples…' : examplesLoaded ? 'Browse cases' : examplesError ? 'Retry loading examples' : 'Load sandbox examples'}
               </button>
             </div>
-            <p className="control-disclosure"><span>Public sandbox</span> No login · Customer chat is simulated</p>
           </div>
         </header>
 
@@ -1519,6 +1524,15 @@ function Evidence({ label, value, detail, tone = 'muted' }: {
       <span className="case-evidence-label">{label}</span>
       <p className="mt-0.5 break-words text-xs font-semibold">{value}</p>
       {detail && <p className="mt-1 break-words text-[11px] leading-snug">{detail}</p>}
+    </div>
+  );
+}
+
+function ProductBrand() {
+  return (
+    <div className="control-product">
+      <strong className="control-wordmark">DellOS</strong>
+      <span className="control-subtitle">NDR Recovery Workspace</span>
     </div>
   );
 }
