@@ -2,6 +2,14 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Representative judge workspace
+
+- Started from clean `main` at `78f3cde`. A freshly provisioned competition tenant returned 2,000 open cases and zero closed cases. Its first two pages had all five pilot issues, ten brands and ten recorded cities. Address records had city, street and pincode fields. The public TMS contract supports paginated open or closed intake and a separate create endpoint for reason, language and customer name. The TMS selects the brand and city when creating a case.
+- Added a one-click sample load from up to two pages of a dedicated mock tenant. Cases use normal intake and retain upstream identities. The initial workflow states are waiting and local human takeover, with no fabricated replies, shipment writes or final outcomes. Tests exercise in-flight conflicts, interrupted retries, same-session replay, rate limiting, encrypted address projection and foreign-session denial. The browser receives counts and sanitized case reads.
+- A session-wide chart now uses case counts and a shared scale, explains overlapping stages and filters across Active and History. The queue keeps search and city visible, groups secondary filters with removable chips, and offers a History shortcut when Active is clear. The first-visit guide stores only its dismissal setting. Chat drafts stay in memory. Case links remain bound to the owning browser session.
+- Chrome at 1440px and 390px used the same six synthetic shipments for before and after captures. Verified example loading and replay, stage and city filters, keyboard and reduced motion, draft retention, reminder gating, a single reattempt write, the Activity timeline, foreign-link and mutation denial, and the History shortcut after silent STOP. Typecheck, all 60 tests and production build passed. The 300-case evaluation returned 285 passes, zero failures and 15 STOP-policy conflicts.
+- The earlier hosted observer saw one automatic reminder and verified cancellation on reply and STOP. It did not observe the subsequent handoff within its 65-minute observation window. Scheduled handoff and production polling cursor progress remain open. No scheduler settings were changed.
+
 ## Reminder timing and city triage
 
 - Started from clean `main` at `6a8ad87`. The client kickoff specifies one reminder then ops handoff. Public health reported 20 minutes to the reminder and 20 more to handoff. The case panel now displays the eligibility countdown, absolute IST deadline and the reason each action is unavailable. The server still rechecks the same policy under the case lock.
