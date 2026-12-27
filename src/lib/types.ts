@@ -184,6 +184,7 @@ export interface ConversationCase {
   // Per-conversation TMS key reference stored hashed/encrypted or ephemeral for eval session
   eval_tms_api_key_ref?: string | null;
   source: 'eval' | 'poll' | 'webhook' | 'demo';
+  sandbox_example?: boolean;
 }
 
 export interface OpsMetrics {

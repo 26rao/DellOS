@@ -1,8 +1,8 @@
 import { matchesRecoveryStage, type RecoveryStageKey } from './stages';
 import type { ConversationCase } from './types';
-import { outreachEvidence } from './case-evidence';
+import { needsCaseAttention, outreachEvidence } from './case-evidence';
 
-export type QueueView = 'active' | 'attention' | 'waiting' | 'history';
+export type QueueView = 'active' | 'attention' | 'waiting' | 'history' | 'all';
 export type QueueSort = 'priority' | 'recent' | 'oldest';
 
 export interface QueueFilters {
@@ -17,15 +17,12 @@ export interface QueueFilters {
 }
 
 const terminal = new Set(['RESOLVED_REATTEMPT', 'RESOLVED_ADDRESS', 'RESOLVED_PREPAID', 'RESOLVED_RTO', 'OPTED_OUT', 'CLOSED_POLITELY']);
-const attention = new Set(['NEEDS_ATTENTION', 'HANDED_TO_OPS', 'ACTION_UNCERTAIN']);
 const waiting = new Set(['OPEN', 'AWAITING_CUSTOMER', 'AWAITING_CONFIRMATION', 'REMINDER_SENT']);
 type QueueCase = Pick<ConversationCase,
   'status' | 'human_takeover' | 'opted_out' | 'messages' | 'attempted_at' | 'attempt_time_recorded' | 'updated_at' | 'created_at'
   | 'reason_code' | 'language' | 'brand' | 'awb' | 'ndr_id' | 'customer_name' | 'address' | 'last_write_outcome' | 'final_delivery_status'>;
 
-export function needsCaseAttention(c: QueueCase): boolean {
-  return !c.opted_out && !c.final_delivery_status && (attention.has(c.status) || c.human_takeover || c.last_write_outcome?.status === 'uncertain');
-}
+export { needsCaseAttention } from './case-evidence';
 
 export function isCaseHistory(c: QueueCase): boolean {
   return terminal.has(c.status) && !needsCaseAttention(c);
@@ -64,7 +61,7 @@ export function getCaseQueue<T extends QueueCase & Pick<ConversationCase, 'tms_a
     return 2;
   };
   return cases.filter((c) =>
-    isCaseHistory(c) === (filters.view === 'history')
+    (filters.view === 'all' || isCaseHistory(c) === (filters.view === 'history'))
     && (filters.view !== 'attention' || needsCaseAttention(c))
     && (filters.view !== 'waiting' || isCaseWaiting(c))
     && (!filters.issue || c.reason_code === filters.issue)

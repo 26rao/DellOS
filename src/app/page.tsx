@@ -14,6 +14,7 @@ import {
   Hand,
   Inbox,
   Info,
+  Layers3,
   Menu,
   MessageSquare,
   Plus,
@@ -32,13 +33,15 @@ import {
   computeRecoveryCounts,
   type RecoveryStageKey,
 } from '@/lib/stages';
-import { IssuesDonutCard, RecoveryFlowHero } from '@/components/RecoveryHero';
+import { IssueBreakdown, RecoveryFlowHero } from '@/components/RecoveryHero';
 import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/components/case-status';
 import { ExceptionQueue, nextCaseStep } from '@/components/exception-queue';
-import { getCaseCities, needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
+import { getCaseCities, isCaseHistory, needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
 import { useSandboxCreate } from '@/lib/use-sandbox-create';
 import { describeReminder, getReminderAction } from '@/lib/reminder-policy';
 import { outreachEvidence, requestEvidence, resolutionSource } from '@/lib/case-evidence';
+import { formatInr, formatIst } from '@/lib/display-format';
+import { exampleLimit } from '@/lib/sandbox-examples';
 
 type SafeCase = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
 
@@ -186,34 +189,13 @@ function formatDuration(elapsed: number): string {
 function formatOutreach(c: SafeCase, now: number): string {
   const { firstAt, dueAt, elapsed } = outreachEvidence(c);
   if (firstAt !== null) {
-    const time = fmtShortTime(new Date(firstAt).toISOString());
+    const time = formatIst(new Date(firstAt).toISOString());
     if (elapsed === null || dueAt === null) return `${time} · attempt timing unavailable`;
     return `${time} · ${formatDuration(elapsed)} from attempt · ${firstAt <= dueAt ? 'within target' : 'past target'}`;
   }
   if (c.opted_out) return 'Blocked by opt-out';
   if (dueAt === null) return 'Target unavailable: no reliable attempt time';
-  return dueAt <= now ? `Overdue by ${formatDuration(now - dueAt)}` : `Due ${fmtShortTime(new Date(dueAt).toISOString())}`;
-}
-
-function fmtShortTime(iso: string) {
-  try {
-    return new Date(iso).toLocaleString('en-IN', {
-      day: 'numeric',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return iso;
-  }
-}
-
-function fmtClock(iso: string) {
-  try {
-    return new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return iso;
-  }
+  return dueAt <= now ? `Overdue by ${formatDuration(now - dueAt)}` : `Due ${formatIst(new Date(dueAt).toISOString())}`;
 }
 
 export default function DeliveryExceptionsPage() {
@@ -252,6 +234,13 @@ export default function DeliveryExceptionsPage() {
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
   const [pollPages, setPollPages] = useState(1);
+  const [showGuide, setShowGuide] = useState(false);
+  const [examplesLoading, setExamplesLoading] = useState(false);
+  const [examplesError, setExamplesError] = useState<string | null>(null);
+  const [examplesCount, setExamplesCount] = useState<number | null>(null);
+  const importingExamples = useRef(false);
+  const checkedCaseLink = useRef(false);
+  const [caseLinkUnavailable, setCaseLinkUnavailable] = useState(false);
 
   const [testReason, setTestReason] = useState('CUSTOMER_NOT_REACHABLE');
   const [testLang, setTestLang] = useState<Language>('en');
@@ -292,7 +281,15 @@ export default function DeliveryExceptionsPage() {
         setHealth(null);
       }
 
-      setSelectedId((prev) => prev && cJson.cases.some((x) => x.conversation_id === prev) ? prev : null);
+      const linked = checkedCaseLink.current ? null : new URLSearchParams(window.location.search).get('caseId');
+      checkedCaseLink.current = true;
+      if (linked) {
+        const ownedCase = cJson.cases.find((c) => c.conversation_id === linked);
+        if (ownedCase) {
+          setSelectedId(ownedCase.conversation_id);
+          setQueueFilters({ ...initialQueue, view: isCaseHistory(ownedCase) ? 'history' : 'active' });
+        } else setCaseLinkUnavailable(true);
+      } else setSelectedId((prev) => prev && cJson.cases.some((x) => x.conversation_id === prev) ? prev : null);
     } catch (err) {
       if (version === requestVersion.current) {
         setLoadError(err instanceof Error ? err.message : 'Unable to reach the DellOS server.');
@@ -325,6 +322,42 @@ export default function DeliveryExceptionsPage() {
       window.clearInterval(tick);
     };
   }, [fetchAll]);
+
+  useEffect(() => {
+    try { setShowGuide(localStorage.getItem('dellos:guide-dismissed') !== '1'); }
+    catch { setShowGuide(true); }
+  }, []);
+
+  const dismissGuide = () => {
+    setShowGuide(false);
+    try { localStorage.setItem('dellos:guide-dismissed', '1'); } catch { /* Dismiss for this visit. */ }
+  };
+
+  const loadExamples = async () => {
+    if (importingExamples.current || examplesCount !== null) return;
+    importingExamples.current = true;
+    setExamplesLoading(true);
+    setExamplesError(null);
+    try {
+      const submit = () => fetch('/api/tms/examples', { method: 'POST', signal: AbortSignal.timeout(58_000) });
+      let response = await submit();
+      if (response.status === 428) response = await submit();
+      const result = await response.json().catch(() => null) as { count?: number; added?: number; error?: string } | null;
+      if (!response.ok || typeof result?.count !== 'number') {
+        setExamplesError(result?.error || 'DellOS could not confirm the import. Retry to check for saved examples.');
+        return;
+      }
+      setExamplesCount(result.count);
+      setQueueFilters(initialQueue);
+      notify('ok', result.added ? `Loaded ${result.count} examples from the mock TMS.` : 'Sandbox examples are already loaded in this session.');
+    } catch {
+      setExamplesError('DellOS could not confirm the import. Retry to check for saved examples.');
+    } finally {
+      await fetchAll();
+      setExamplesLoading(false);
+      importingExamples.current = false;
+    }
+  };
 
   const closeCase = useCallback(() => {
     if (!selectedId) return;
@@ -370,6 +403,7 @@ export default function DeliveryExceptionsPage() {
   }, [closeCase]);
 
   const stageCounts = useMemo(() => computeRecoveryCounts(allCases), [allCases]);
+  const examplesLoaded = examplesCount !== null || allCases.filter((c) => c.sandbox_example).length >= exampleLimit;
   const issueBreakdown = useMemo(() => computeIssueBreakdown(allCases), [allCases]);
   const attentionCount = useMemo(() => allCases.filter(needsCaseAttention).length, [allCases]);
   const activeCities = useMemo(() => getCaseCities(allCases).filter((city) => city.active > 0)
@@ -377,6 +411,10 @@ export default function DeliveryExceptionsPage() {
   const openQueue = (filters: Partial<QueueFilters>) => {
     setQueueFilters({ ...initialQueue, ...filters });
     document.getElementById('queue-title')?.focus();
+  };
+
+  const selectRecoveryStage = (stage: RecoveryStageKey | null) => {
+    openQueue({ stage, view: stage === 'needs_attention' ? 'attention' : stage ? 'all' : 'active' });
   };
 
   const selectedSummary = allCases.find((c) => c.conversation_id === selectedId);
@@ -701,7 +739,7 @@ export default function DeliveryExceptionsPage() {
                                       ? 'Customer (eval hook)'
                                       : 'Customer message'}
                             </span>
-                            <span>{fmtClock(m.at)}</span>
+                            <span>{formatIst(m.at, true)}</span>
                           </div>
                           <p className="whitespace-pre-wrap break-words">{m.text}</p>
                         </div>
@@ -795,7 +833,7 @@ export default function DeliveryExceptionsPage() {
                               {stBadge.label}
                             </span>
                           </div>
-                          <span className="text-[10px] tabular-nums text-slate-400">{fmtShortTime(ev.at)}</span>
+                          <span className="text-[10px] tabular-nums text-slate-600">{formatIst(ev.at)}</span>
                         </div>
                         <p className="mt-1 text-xs text-slate-600">{ev.detail}</p>
                       </div>
@@ -814,7 +852,7 @@ export default function DeliveryExceptionsPage() {
                   <DetailBox label="Brand" value={selected.brand} />
                   <DetailBox label="Issue" value={REASON_LABELS[selected.reason_code] || selected.reason_code} />
                   <DetailBox label="Payment mode" value={selected.payment_mode} />
-                  <DetailBox label="COD amount" value={`₹${selected.cod_amount}`} />
+                  <DetailBox label="COD amount" value={formatInr(selected.cod_amount)} />
                   <DetailBox label="Delivery attempts" value={`${selected.attempt_no}`} />
                   <DetailBox label="Language" value={LANG_LABELS[selected.language] || selected.language} />
                   <DetailBox label="Masked phone" value={selected.customer_phone_masked} mono />
@@ -824,7 +862,7 @@ export default function DeliveryExceptionsPage() {
                   {selected.timeline.some((event) => event.event === 'OPERATOR_MSG_SENT') && (
                     <DetailBox label="Operations activity" value="Operations agent sent a simulated reply" />
                   )}
-                  <DetailBox label="Created" value={fmtShortTime(selected.created_at)} />
+                  <DetailBox label="Created" value={formatIst(selected.created_at)} />
                   <DetailBox label="Case age" value={Number.isFinite(Date.parse(selected.created_at))
                     ? formatDuration(Math.max(0, nowMs - Date.parse(selected.created_at))) : 'Unavailable'} />
                   <DetailBox label="First simulated message · 30m target" value={formatOutreach(selected, nowMs)} />
@@ -872,7 +910,7 @@ export default function DeliveryExceptionsPage() {
                 )}
 
                 <div className="rounded-lg border border-slate-200 p-3 text-[11px] text-slate-500">
-                  <div><strong>Modeled case cost:</strong> ₹{selected.estimated_cost_inr.toFixed(2)} (estimate, not billed spend)</div>
+                  <div><strong>Modeled case cost:</strong> {formatInr(selected.estimated_cost_inr)} (estimate)</div>
                   <div className="mt-0.5"><strong>LLM calls:</strong> {selected.llm_calls} ({selected.llm_tokens_in + selected.llm_tokens_out} tokens)</div>
                   {selected.handoff_summary && <div className="mt-1 text-slate-700"><strong>Summary:</strong> {selected.handoff_summary}</div>}
                 </div>
@@ -885,7 +923,7 @@ export default function DeliveryExceptionsPage() {
   return (
     <div className="flex min-h-screen overflow-x-clip text-slate-900">
       {/* Deep Navy Sidebar Rail */}
-      <aside className="ops-nav sticky top-0 hidden h-dvh w-[208px] shrink-0 self-start flex-col text-slate-300 lg:flex">
+      <aside className="ops-nav sticky top-0 hidden h-dvh w-[184px] shrink-0 self-start flex-col text-slate-300 lg:flex">
         <div className="flex h-14 items-center gap-2.5 border-b border-white/10 px-4">
           <div className="ops-brand-mark">
             D
@@ -1113,11 +1151,18 @@ export default function DeliveryExceptionsPage() {
                 )}
               </div>
 
-              <button
-                onClick={() => setShowCreateTestModal(true)}
-                className="ops-primary"
-              >
+              <button onClick={() => setShowCreateTestModal(true)} className="ops-secondary">
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Create test case
+              </button>
+              <button type="button" className="ops-primary" aria-disabled={loading || examplesLoading}
+                aria-describedby={examplesError ? 'examples-error' : undefined}
+                onClick={() => {
+                  if (loading || examplesLoading) return;
+                  if (examplesLoaded) openQueue({ view: 'all' });
+                  else void loadExamples();
+                }}>
+                <Layers3 className="size-4" aria-hidden="true" />
+                {examplesLoading ? 'Loading examples…' : examplesLoaded ? 'Browse cases' : examplesError ? 'Retry loading examples' : 'Load sandbox examples'}
               </button>
             </div>
           </div>
@@ -1137,6 +1182,25 @@ export default function DeliveryExceptionsPage() {
         )}
 
         <main className="mx-auto flex w-full min-w-0 max-w-[1600px] flex-1 flex-col gap-4 px-3 py-4 sm:px-6 sm:py-6">
+          {examplesLoading && <p role="status" className="ops-inline-note">Reading up to six records from an isolated mock TMS tenant. This may take a few seconds.</p>}
+          {examplesError && <p role="alert" id="examples-error" className="ops-inline-note ops-inline-error">{examplesError}</p>}
+          {caseLinkUnavailable && <p role="status" className="ops-inline-note">This case link is unavailable in this sandbox session.</p>}
+          {showGuide && (
+            <section className="judge-guide" aria-labelledby="judge-guide-title">
+              <div>
+                <h2 id="judge-guide-title">Try a delivery exception</h2>
+                <ol>
+                  <li>Load sandbox examples and open a case.</li>
+                  <li>Use <strong>Customer chat</strong> to reply and confirm an action.</li>
+                  <li>Return to check <strong>Timeline</strong> and the TMS result.</li>
+                </ol>
+                <p>One example starts in human takeover. Choose a waiting case to try automation.</p>
+              </div>
+              <button type="button" className="ops-icon-button" onClick={dismissGuide} aria-label="Dismiss first-visit guide">
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </section>
+          )}
           {/* Disconnected / Load Error Banner */}
           {loadError && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
@@ -1157,8 +1221,7 @@ export default function DeliveryExceptionsPage() {
 
           <section aria-labelledby="metrics-heading" className="ops-overview space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 id="metrics-heading" className="text-sm font-semibold text-slate-900">Recovery overview</h2>
-              <a href="#queue-title" className="ops-link text-xs font-semibold">Go to case queue</a>
+              <h2 id="metrics-heading" className="text-sm font-semibold text-slate-900">Session overview</h2>
             </div>
             <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
             <KpiCard
@@ -1180,7 +1243,7 @@ export default function DeliveryExceptionsPage() {
               accent="sky"
             />
             <KpiCard
-              label="Resolved"
+              label="Conversations resolved"
               value={metrics ? `${metrics.resolved_count}` : '—'}
               meta={
                 metrics
@@ -1222,19 +1285,8 @@ export default function DeliveryExceptionsPage() {
             />
           </div>
           </section>
-          {allCases.length > 0 && (
-            <details className="ops-surface overflow-hidden">
-              <summary className="ops-chart-summary">
-                <span>Recovery and delivery issues</span><ChevronDown className="size-4" aria-hidden="true" />
-              </summary>
-              <div className="grid gap-3 border-t border-slate-200 bg-slate-50 p-3 xl:grid-cols-12" aria-label="Recovery pipeline and issue breakdown">
-                <RecoveryFlowHero counts={stageCounts} total={allCases.length} loading={loading} activeStage={queueFilters.stage}
-                  onSelectStage={(stage) => changeFilters({ stage, ...(stage === 'tms_confirmed' ? { view: 'history' } : stage === 'needs_attention' ? { view: 'attention' } : {}) })} />
-                <IssuesDonutCard items={issueBreakdown} total={allCases.length} loading={loading} activeReason={queueFilters.issue}
-                  reasonLabels={REASON_LABELS} onSelectReason={(issue) => changeFilters({ issue })} />
-              </div>
-            </details>
-          )}
+          <RecoveryFlowHero counts={stageCounts} total={allCases.length} loading={loading} activeStage={queueFilters.stage}
+            onSelectStage={selectRecoveryStage} />
           {!loading && allCases.length > 0 && (
             <div className="ops-triage-grid">
               <section aria-labelledby="attention-heading" className="ops-triage-panel ops-triage-attention">
@@ -1268,7 +1320,8 @@ export default function DeliveryExceptionsPage() {
           <div className={wideWorkspace && allCases.length > 0 ? 'ops-workbench' : 'min-w-0'}>
             <ExceptionQueue cases={allCases} filters={queueFilters} changeFilters={changeFilters}
               selectedId={selectedId} loading={loading} loadError={loadError} now={nowMs}
-              onOpen={openCase} onCreate={() => setShowCreateTestModal(true)} />
+              onOpen={openCase} onCreate={() => setShowCreateTestModal(true)} onLoadExamples={loadExamples}
+              loadingExamples={examplesLoading} examplesFailed={Boolean(examplesError)} />
             {wideWorkspace && allCases.length > 0 && (caseWorkspace ?? (
               <section className="ops-surface case-workspace-placeholder" aria-labelledby="workspace-placeholder">
                 <div className="rounded-xl bg-blue-50 p-3 text-blue-700"><MessageSquare className="size-6" aria-hidden="true" /></div>
@@ -1278,6 +1331,9 @@ export default function DeliveryExceptionsPage() {
             ))}
           </div>
           {(!wideWorkspace || !allCases.length) && caseWorkspace}
+
+          {issueBreakdown.length > 0 && <IssueBreakdown items={issueBreakdown} activeReason={queueFilters.issue}
+            reasonLabels={REASON_LABELS} onSelectReason={(issue) => openQueue(issue ? { issue, view: 'all' } : {})} />}
 
         </main>
       </div>
@@ -1494,7 +1550,7 @@ export default function DeliveryExceptionsPage() {
                 />
               </div>
               <p className="text-[11px] text-slate-400">
-                Last verified: {healthCheckedAt ? fmtShortTime(healthCheckedAt) : '—'}
+                Last verified: {healthCheckedAt ? formatIst(healthCheckedAt) : '—'}
               </p>
             </div>
           )}

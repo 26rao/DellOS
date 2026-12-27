@@ -1,5 +1,11 @@
 import type { ConversationCase } from './types';
 
+const attentionStatuses = new Set(['NEEDS_ATTENTION', 'HANDED_TO_OPS', 'ACTION_UNCERTAIN']);
+
+export function needsCaseAttention(c: Pick<ConversationCase, 'status' | 'opted_out' | 'final_delivery_status' | 'human_takeover' | 'last_write_outcome'>): boolean {
+  return !c.opted_out && !c.final_delivery_status && (attentionStatuses.has(c.status) || c.human_takeover || c.last_write_outcome?.status === 'uncertain');
+}
+
 export function actionRequest(action: unknown, date?: unknown, slot?: unknown): string | null {
   switch (action) {
     case 'reattempt':

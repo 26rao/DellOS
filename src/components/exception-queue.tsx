@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, CircleAlert, ClipboardList, Inbox, Plus, Search, SlidersHorizontal } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, CircleAlert, ClipboardList, Inbox, Layers3, Search, SlidersHorizontal, X } from 'lucide-react';
 import type { ConversationCase } from '@/lib/types';
 import { awaitingFirstOutreach, getCaseCities, getCaseQueue, isCaseHistory, isCaseWaiting, needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
 import { RECOVERY_STAGES } from '@/lib/stages';
@@ -28,7 +28,7 @@ function getOutreachStatus(c: CaseRow, now: number): string | null {
 }
 
 export function ExceptionQueue({
-  cases, filters, changeFilters, selectedId, loading, loadError, now, onOpen, onCreate,
+  cases, filters, changeFilters, selectedId, loading, loadError, now, onOpen, onCreate, onLoadExamples, loadingExamples, examplesFailed,
 }: {
   cases: CaseRow[];
   filters: QueueFilters;
@@ -39,6 +39,9 @@ export function ExceptionQueue({
   now: number;
   onOpen: (id: string, trigger: HTMLButtonElement, keyboard: boolean) => void;
   onCreate: () => void;
+  onLoadExamples: () => void;
+  loadingExamples: boolean;
+  examplesFailed: boolean;
 }) {
   const [cursor, setCursor] = useState({ key: '', page: 1 });
   const filterKey = JSON.stringify(filters);
@@ -50,6 +53,10 @@ export function ExceptionQueue({
     waiting: cases.filter(isCaseWaiting).length,
   }), [cases]);
   const history = filters.view === 'history';
+  const allViews = filters.view === 'all';
+  const activeCount = cases.length - counts.history;
+  const activeIsEmpty = !history && !allViews && activeCount === 0 && counts.history > 0;
+  const filterDetails = useRef<HTMLDetailsElement>(null);
   const cities = useMemo(() => getCaseCities(cases), [cases]);
   const brands = useMemo(() => [...new Set(cases.map((c) => c.brand))].sort(), [cases]);
   const pages = Math.max(1, Math.ceil(visible.length / pageSize));
@@ -57,27 +64,38 @@ export function ExceptionQueue({
   const start = (page - 1) * pageSize;
   const matching = visible.slice(start, start + pageSize);
   const hasFilters = Boolean(filters.query.trim() || filters.issue || filters.language || filters.brand || filters.city || filters.stage || filters.view === 'attention' || filters.view === 'waiting' || filters.sort !== 'priority');
-  const reset = () => changeFilters({ query: '', issue: '', language: '', brand: '', city: '', stage: null, sort: 'priority', view: history ? 'history' : 'active' });
+  const reset = (view: QueueFilters['view'] = history ? 'history' : 'active') => changeFilters({ query: '', issue: '', language: '', brand: '', city: '', stage: null, sort: 'priority', view });
   const switchView = (view: QueueFilters['view']) => changeFilters({ view, stage: null });
   const stageLabel = RECOVERY_STAGES.find((stage) => stage.key === filters.stage)?.label;
+  const chips: Array<{ label: string; value: string; clear: Partial<QueueFilters> }> = [
+    { label: 'City', value: cities.find((city) => city.key === filters.city)?.label ?? '', clear: { city: '' } },
+    { label: 'Issue', value: REASON_LABELS[filters.issue] ?? filters.issue, clear: { issue: '' } },
+    { label: 'Language', value: LANG_LABELS[filters.language] ?? filters.language, clear: { language: '' } },
+    { label: 'Brand', value: filters.brand, clear: { brand: '' } },
+    { label: 'Stage', value: stageLabel ?? '', clear: { stage: null } },
+    { label: 'Sort', value: filters.sort === 'oldest' ? 'Oldest first' : filters.sort === 'recent' ? 'Recent first' : '', clear: { sort: 'priority' } },
+  ];
 
   return (
-    <section aria-labelledby="queue-title" className="ops-surface case-queue min-w-0 overflow-hidden">
+    <section aria-labelledby="queue-title" className="ops-surface case-queue min-w-0">
       <div className="flex flex-wrap items-start justify-between gap-3 px-4 pb-3 pt-4 sm:px-5">
         <div>
           <h2 id="queue-title" tabIndex={-1} className="flex items-center gap-2 text-base font-semibold tracking-tight text-slate-950">
             <ClipboardList className="size-4 text-blue-700" aria-hidden="true" /> Case queue
           </h2>
           <p className="mt-1 text-xs text-slate-600">
-            {history ? 'Closed conversations and recorded outcomes.' : 'Cases requiring attention appear first.'}
+            {history ? 'Closed conversations and recorded outcomes.' : allViews ? 'Active cases and history.' : 'Cases requiring attention appear first.'}
           </p>
         </div>
         <div role="group" aria-label="Queue view" className="flex rounded-lg bg-slate-100 p-1">
-          <button type="button" aria-pressed={!history} onClick={() => switchView('active')} className="queue-view">
-            Active <span>{cases.length - counts.history}</span>
+          <button type="button" aria-pressed={!history && !allViews} onClick={() => switchView('active')} className="queue-view">
+            Active <span>{activeCount}</span>
           </button>
           <button type="button" aria-pressed={history} onClick={() => switchView('history')} className="queue-view">
             History <span>{counts.history}</span>
+          </button>
+          <button type="button" aria-pressed={allViews} onClick={() => switchView('all')} className="queue-view">
+            All <span>{cases.length}</span>
           </button>
         </div>
       </div>
@@ -91,39 +109,58 @@ export function ExceptionQueue({
               <input type="search" value={filters.query} onChange={(e) => changeFilters({ query: e.target.value })}
                 placeholder="Search AWB, brand, customer…" className="ops-field ops-field-search w-full" />
             </label>
-            <label className="relative">
-              <span className="sr-only">Sort cases</span>
-              <ArrowDownWideNarrow className="pointer-events-none absolute left-2.5 top-3 size-3.5 text-slate-500" aria-hidden="true" />
-              <select value={filters.sort} onChange={(e) => changeFilters({ sort: e.target.value as QueueFilters['sort'] })} className="ops-field ops-field-sort">
-                <option value="priority">{history ? 'Latest outcome' : 'Priority first'}</option>
-                <option value="recent">Recently updated</option>
-                <option value="oldest">Oldest first</option>
-              </select>
-            </label>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <SlidersHorizontal className="hidden size-4 text-slate-500 sm:block" aria-hidden="true" />
-            <select value={filters.issue} onChange={(e) => changeFilters({ issue: e.target.value })} aria-label="Filter by issue" className="ops-field">
-              <option value="">All issues</option>
-              {Object.entries(REASON_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-            </select>
-            <select value={filters.language} onChange={(e) => changeFilters({ language: e.target.value })} aria-label="Filter by language" className="ops-field">
-              <option value="">All languages</option>
-              {Object.entries(LANG_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-            </select>
-            <select value={filters.brand} onChange={(e) => changeFilters({ brand: e.target.value })} aria-label="Filter by brand" className="ops-field">
-              <option value="">All brands</option>
-              {brands.map((brand) => <option key={brand}>{brand}</option>)}
-            </select>
             {cities.length > 0 && (
               <select value={filters.city} onChange={(e) => changeFilters({ city: e.target.value })} aria-label="Filter by city" className="ops-field">
                 <option value="">All cities</option>
                 {cities.map((city) => <option key={city.key} value={city.key}>{city.label}</option>)}
               </select>
             )}
-            {hasFilters && <button type="button" onClick={reset} className="ops-link px-1.5">Reset filters</button>}
+            <details ref={filterDetails} className="queue-extra" onKeyDown={(e) => {
+              if (e.key !== 'Escape' || !filterDetails.current?.open) return;
+              e.stopPropagation();
+              filterDetails.current.open = false;
+              filterDetails.current.querySelector('summary')?.focus();
+            }}>
+              <summary className="ops-field"><SlidersHorizontal aria-hidden="true" className="size-4" /> Filters</summary>
+              <div className="queue-extra-panel">
+                <label>Issue
+                  <select value={filters.issue} onChange={(e) => changeFilters({ issue: e.target.value })} aria-label="Filter by issue" className="ops-field">
+                    <option value="">All issues</option>
+                    {Object.entries(REASON_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                  </select>
+                </label>
+                <label>Language
+                  <select value={filters.language} onChange={(e) => changeFilters({ language: e.target.value })} aria-label="Filter by language" className="ops-field">
+                    <option value="">All languages</option>
+                    {Object.entries(LANG_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                  </select>
+                </label>
+                <label>Brand
+                  <select value={filters.brand} onChange={(e) => changeFilters({ brand: e.target.value })} aria-label="Filter by brand" className="ops-field">
+                    <option value="">All brands</option>
+                    {brands.map((brand) => <option key={brand}>{brand}</option>)}
+                  </select>
+                </label>
+                <label>Sort
+                  <select value={filters.sort} onChange={(e) => changeFilters({ sort: e.target.value as QueueFilters['sort'] })} aria-label="Sort cases" className="ops-field">
+                    <option value="priority">{history ? 'Latest outcome' : 'Priority first'}</option>
+                    <option value="recent">Recently updated</option>
+                    <option value="oldest">Oldest first</option>
+                  </select>
+                </label>
+              </div>
+            </details>
           </div>
-          {(!history || stageLabel) && (
+          {hasFilters && <div className="queue-applied" aria-label="Applied filters">
+            {chips.filter((chip) => chip.value).map(({ label, value, clear }) => (
+              <button key={label} type="button" onClick={() => changeFilters(clear)} className="queue-filter"
+                aria-label={`Remove ${label.toLowerCase()} filter ${value}`}>
+                {value} <X className="size-3" aria-hidden="true" />
+              </button>
+            ))}
+            <button type="button" onClick={() => reset()} className="ops-link px-1.5">Reset filters</button>
+          </div>}
+          {!history && !allViews && (
             <div role="group" aria-label="Work filters" className="flex flex-wrap items-center gap-2">
               {!history && (
                 <>
@@ -135,7 +172,6 @@ export function ExceptionQueue({
                   </button>
                 </>
               )}
-              {stageLabel && <button type="button" onClick={() => changeFilters({ stage: null })} className="queue-filter" aria-label={`Remove ${stageLabel} stage filter`}>{stageLabel} ×</button>}
             </div>
           )}
         </div>
@@ -152,16 +188,21 @@ export function ExceptionQueue({
             <Inbox className="size-6" aria-hidden="true" />
           </div>
           <h3 className="text-sm font-semibold text-slate-950">
-            {loadError ? 'Queue unavailable' : !cases.length ? 'No cases yet' : hasFilters ? 'No cases match these filters' : history ? 'No resolved cases yet' : 'Active queue is clear'}
+            {loadError ? 'Queue unavailable' : !cases.length ? 'No cases yet' : activeIsEmpty ? 'Active queue is clear' : hasFilters ? 'No cases match these filters' : history ? 'No resolved cases yet' : 'No cases in this view'}
           </h3>
           <p className="mx-auto mt-1.5 max-w-xs text-xs leading-relaxed text-slate-600">
-            {loadError ? 'Refresh the console to load cases.' : !cases.length ? 'Create a disposable case, reply in Customer chat, then open its activity timeline and TMS result.' : hasFilters ? 'Reset filters to see this queue again.' : history ? 'Closed conversations appear here.' : 'Review completed conversations in History.'}
+            {loadError ? 'Refresh the console to load cases.' : !cases.length ? 'Load real mock-TMS records with recorded brands and cities, or create a single test case.' : activeIsEmpty ? 'Closed conversations are available in History.' : hasFilters ? 'Reset filters to see this queue again.' : history ? 'Closed conversations appear here.' : 'Choose another queue view.'}
           </p>
-          {!loadError && !cases.length && <button type="button" onClick={onCreate} className="ops-primary mt-4"><Plus className="size-4" aria-hidden="true" /> Create test case</button>}
-          {cases.length > 0 && !hasFilters && !history && <button type="button" onClick={() => switchView('history')} className="ops-link mt-3">View history</button>}
+          {!loadError && !cases.length && <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <button type="button" onClick={onLoadExamples} disabled={loadingExamples} className="ops-primary">
+              <Layers3 className="size-4" aria-hidden="true" /> {loadingExamples ? 'Loading examples…' : examplesFailed ? 'Retry loading examples' : 'Load sandbox examples'}
+            </button>
+            <button type="button" onClick={onCreate} className="ops-secondary">Create test case</button>
+          </div>}
+          {activeIsEmpty && <button type="button" onClick={() => reset('history')} className="ops-secondary mt-3">View history</button>}
         </div>
       ) : (
-        <ul aria-label={history ? 'Resolved case history' : 'Active delivery cases'} key={`${filterKey}|${page}`} className="divide-y divide-slate-100 motion-safe:animate-[dellosFadeIn_170ms_ease-out]">
+        <ul aria-label={history ? 'Resolved case history' : allViews ? 'All delivery cases' : 'Active delivery cases'} key={`${filterKey}|${page}`} className="divide-y divide-slate-100 motion-safe:animate-[dellosFadeIn_170ms_ease-out]">
           {matching.map((c) => {
             const status = STATUS_META[c.status] ?? STATUS_META.OPEN;
             const latest = c.messages.findLast((message) => message.role === 'customer');
@@ -178,6 +219,7 @@ export function ExceptionQueue({
                       {needsAttention && <CircleAlert className="size-3.5 text-amber-700" aria-label="Needs attention" />}
                     </span>
                     <span className="mt-0.5 block truncate text-xs text-slate-600">{c.brand} · {REASON_LABELS[c.reason_code] ?? c.reason_code}{c.address?.city?.trim() ? ` · ${c.address.city.trim()}` : ''}</span>
+                    {c.sandbox_example && <span className="mt-0.5 block text-[11px] text-teal-800">Sandbox example</span>}
                   </span>
                   <span className={`queue-status justify-self-start rounded-full border px-2 py-0.5 text-[11px] font-semibold ${status.cls}`}>
                     {c.human_takeover && !c.opted_out ? 'Human takeover' : status.label}

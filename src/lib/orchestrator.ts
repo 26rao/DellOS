@@ -132,6 +132,7 @@ type StartOptions = {
   tmsApiKey?: string;
   now?: Date;
   skipIfExists?: boolean;
+  sandboxExample?: 'waiting' | 'takeover';
 };
 
 export async function startConversationFromNdr(
@@ -232,6 +233,7 @@ async function startConversationUnlocked(
     timeline: [],
     eval_tms_api_key_ref: tenant,
     source: opts.source,
+    ...(opts.sandboxExample ? { sandbox_example: true } : {}),
   };
 
   addTimeline(c, 'tms', 'NDR_RECEIVED', `Reason: ${ndr.reason_code} (Attempt #${c.attempt_no})`, 'info', {
@@ -256,6 +258,9 @@ async function startConversationUnlocked(
 
   if (opts.tmsApiKey) {
     await store.setEphemeralKey(c.conversation_id, opts.tmsApiKey);
+  }
+  if (!phoneBlocked && opts.sandboxExample === 'takeover') {
+    applyHumanTakeover(c, true, 'Sandbox setup', nowIso);
   }
   await store.saveCase(c);
 
@@ -1051,9 +1056,15 @@ async function setHumanTakeoverUnlocked(conversationId: string, takeover: boolea
   const c = await store.getCase(conversationId);
   if (!c) return null;
   if (await isPhoneBlocked(c)) throw new Error('Customer has opted out (STOP).');
+  applyHumanTakeover(c, takeover, operatorName, new Date().toISOString());
+  await store.saveCase(c);
+  return c;
+}
+
+function applyHumanTakeover(c: ConversationCase, takeover: boolean, operatorName: string, at: string) {
   c.human_takeover = takeover;
   c.takeover_by = takeover ? operatorName : null;
-  c.takeover_at = takeover ? new Date().toISOString() : null;
+  c.takeover_at = takeover ? at : null;
   if (takeover) {
     c.reminder_due_at = null;
     c.handoff_due_at = null;
@@ -1063,9 +1074,7 @@ async function setHumanTakeoverUnlocked(conversationId: string, takeover: boolea
     c.next_recommended_action = 'Automation resumed.';
     addTimeline(c, 'operator', 'AUTOMATION_RESUMED', `Automation resumed by ${operatorName}.`, 'info');
   }
-  c.updated_at = new Date().toISOString();
-  await store.saveCase(c);
-  return c;
+  c.updated_at = at;
 }
 
 export async function sendOperatorMessage(conversationId: string, text: string, operatorName = 'Ops Agent') {

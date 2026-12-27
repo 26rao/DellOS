@@ -8,6 +8,7 @@ import { ArrowLeft, Info, MessageSquare, Plus, Send, WifiOff } from 'lucide-reac
 import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/components/case-status';
 import { CustomerAddressReview } from '@/components/customer-address-review';
 import type { ConversationCase, Language } from '@/lib/types';
+import { formatIst } from '@/lib/display-format';
 
 type SafeCase = Omit<ConversationCase, 'customer_phone_raw' | 'eval_tms_api_key_ref'>;
 
@@ -27,11 +28,13 @@ function ChatContent() {
   const initialCaseId = searchParams.get('caseId');
 
   const [cases, setCases] = useState<SafeCase[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(initialCaseId);
+  const [activeId, setActiveId] = useState<string | null>(null);
   const [caseSnapshot, setCaseSnapshot] = useState<SafeCase | null>(null);
-  const selectedId = useRef(initialCaseId);
+  const selectedId = useRef<string | null>(null);
+  const requestedLink = useRef(initialCaseId);
   const transcript = useRef<HTMLDivElement>(null);
-  const [input, setInput] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const input = activeId ? drafts[activeId] ?? '' : '';
   const [loadingList, setLoadingList] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [caseLoadError, setCaseLoadError] = useState<string | null>(null);
@@ -50,7 +53,6 @@ function ChatContent() {
     if (selectedId.current === id) return;
     selectedId.current = id;
     setActiveId(id);
-    setInput('');
     setNotice(null);
     setLastFailedText(null);
     setCaseLoadError(null);
@@ -73,6 +75,16 @@ function ChatContent() {
       const list = json.cases || [];
       setCases(list);
       setLoadError(null);
+      const linked = requestedLink.current;
+      requestedLink.current = null;
+      if (linked) {
+        if (list.some((c) => c.conversation_id === linked)) selectCase(linked);
+        else {
+          selectCase(null);
+          setCaseLoadError('This case link is unavailable in this sandbox session.');
+        }
+        return;
+      }
       if (!list.some((c) => c.conversation_id === selectedId.current)) {
         selectCase(list[0]?.conversation_id ?? null);
       }
@@ -92,8 +104,8 @@ function ChatContent() {
         acceptCase(json.case);
         setCaseLoadError(null);
       }
-    } catch {
-      if (!signal.aborted && selectedId.current === id) setCaseLoadError('The conversation could not be loaded.');
+    } catch (error) {
+      if (!signal.aborted && selectedId.current === id) setCaseLoadError(error instanceof Error ? error.message : 'The conversation could not be loaded.');
     }
   }, [acceptCase]);
 
@@ -120,7 +132,7 @@ function ChatContent() {
     setSendingId(id);
     setNotice(null);
     setLastFailedText(null);
-    if (!textToSend) setInput('');
+    if (!textToSend) setDrafts((current) => ({ ...current, [id]: '' }));
     try {
       const res = await fetch(`/api/cases/${id}/chat`, {
         method: 'POST',
@@ -145,6 +157,7 @@ function ChatContent() {
         setLastFailedText(text);
         setNotice(e instanceof Error ? e.message : 'Could not send message.');
       }
+      if (!textToSend) setDrafts((current) => ({ ...current, [id]: current[id] || text }));
     } finally {
       setSendingId(null);
     }
@@ -170,7 +183,7 @@ function ChatContent() {
             <span>Sandbox simulation. Replies use the test TMS. WhatsApp delivery is disabled.</span>
           </p>
         </div>
-        <Link href="/" className="ops-link inline-flex items-center gap-1">
+        <Link href={activeCase ? `/?caseId=${activeCase.conversation_id}` : '/'} className="ops-link inline-flex items-center gap-1">
           <ArrowLeft className="h-3.5 w-3.5" /> Delivery exceptions
         </Link>
       </div>
@@ -303,7 +316,7 @@ function ChatContent() {
                 {caseLoadError ? (
                   <>
                     <p role="alert">{caseLoadError}</p>
-                    <button type="button" className="ops-link" onClick={() => { setCaseLoadError(null); setRetryRead((attempt) => attempt + 1); }}>Retry conversation</button>
+                    {activeId && <button type="button" className="ops-link" onClick={() => { setCaseLoadError(null); setRetryRead((attempt) => attempt + 1); }}>Retry conversation</button>}
                   </>
                 ) : <p>{activeId ? 'Loading conversation…' : 'Select a case or create a sandbox case to start a chat.'}</p>}
                 {!activeId && <button type="button" onClick={() => setShowListOnMobile(true)} className="ops-link md:hidden">Open case list</button>}
@@ -332,7 +345,7 @@ function ChatContent() {
                       )}
                       <p className="whitespace-pre-wrap break-words">{m.text}</p>
                       <div className="mt-1 text-right text-[9px] tabular-nums text-slate-500">
-                        {new Date(m.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                        {formatIst(m.at, true)}
                       </div>
                     </div>
                   </div>
@@ -402,7 +415,10 @@ function ChatContent() {
           <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 bg-white p-2.5">
             <input
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                const value = e.target.value;
+                if (activeId) setDrafts((current) => ({ ...current, [activeId]: value }));
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) void sendMessage();
               }}

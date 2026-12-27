@@ -1,4 +1,5 @@
 import type { ConversationCase } from './types';
+import { needsCaseAttention } from './case-evidence';
 
 export type RecoveryStageKey =
   | 'failed_delivery'
@@ -17,8 +18,8 @@ export interface RecoveryStageMeta {
 export const RECOVERY_STAGES: RecoveryStageMeta[] = [
   {
     key: 'failed_delivery',
-    label: 'Failed delivery',
-    shortLabel: 'Failed NDR',
+    label: 'Exceptions received',
+    shortLabel: 'Received',
     definition: 'All ingested delivery exception cases.',
   },
   {
@@ -47,9 +48,8 @@ export const RECOVERY_STAGES: RecoveryStageMeta[] = [
   },
 ];
 
-const ATTENTION_STATUSES = new Set(['NEEDS_ATTENTION', 'HANDED_TO_OPS', 'ACTION_UNCERTAIN']);
-
-type StageCase = Pick<ConversationCase, 'status' | 'human_takeover' | 'tms_action_confirmed' | 'messages' | 'reason_code'>;
+type StageCase = Pick<ConversationCase, 'status' | 'human_takeover' | 'tms_action_confirmed' | 'messages' | 'reason_code'
+  | 'opted_out' | 'final_delivery_status' | 'last_write_outcome'>;
 
 export function matchesRecoveryStage(c: StageCase, stage: RecoveryStageKey): boolean {
   switch (stage) {
@@ -62,7 +62,7 @@ export function matchesRecoveryStage(c: StageCase, stage: RecoveryStageKey): boo
     case 'tms_confirmed':
       return Boolean(c.tms_action_confirmed);
     case 'needs_attention':
-      return ATTENTION_STATUSES.has(c.status) || Boolean(c.human_takeover);
+      return needsCaseAttention(c);
   }
 }
 

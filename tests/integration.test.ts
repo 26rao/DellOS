@@ -5,6 +5,7 @@ import { NextRequest } from 'next/server';
 import { POST as sendDemoChat } from '../src/app/api/cases/[id]/chat/route';
 import { POST as pollDemoTms } from '../src/app/api/tms/poll/route';
 import { POST as createSandboxCase } from '../src/app/api/tms/sandbox-ndr/route';
+import { POST as loadExamples } from '../src/app/api/tms/examples/route';
 import { POST as startEvaluator } from '../src/app/api/eval/conversations/route';
 import { POST as messageEvaluator } from '../src/app/api/eval/conversations/[id]/messages/route';
 import { buildOpeningMessage } from '../src/lib/agent';
@@ -37,6 +38,7 @@ import {
   validateReattemptDate,
 } from '../src/lib/safety';
 import { computeMetrics } from '../src/lib/metrics';
+import { formatInr, formatIst } from '../src/lib/display-format';
 import type { ChatMessage, ConversationCase, TmsNdrEvent, TmsShipment, CaseStatus } from '../src/lib/types';
 
 process.env.ADDRESS_DATA_KEY = randomBytes(32).toString('base64');
@@ -57,6 +59,87 @@ function makeNdr(overrides: Partial<TmsNdrEvent> = {}): TmsNdrEvent {
     ...overrides,
   };
 }
+
+test('Sandbox examples retry a partial import, retain provenance and never include another session', async (t) => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const reasons = ['CUSTOMER_NOT_REACHABLE', 'ADDRESS_ISSUE', 'COD_NOT_READY', 'CUSTOMER_REFUSED', 'FUTURE_DELIVERY_REQUESTED'];
+  const cities = ['Pune', 'Mumbai', 'Chennai', 'Hyderabad', 'Delhi', 'Patna'];
+  const brands = ['Wakefit', 'boAt', 'Plum', 'Bewakoof', 'Snitch', 'Mamaearth'];
+  const realSave = store.saveCase.bind(store);
+  let count = 0;
+  t.mock.method(store, 'saveCase', async (c: ConversationCase) => {
+    if (++count === 3) throw new Error('Synthetic storage interruption');
+    return realSave(c);
+  });
+  let tenantRequests = 0;
+  let releasePage: () => void = () => {};
+  let pageStarted: () => void = () => {};
+  const firstPage = new Promise<void>((resolve) => { pageStarted = resolve; });
+  const pageGate = new Promise<void>((resolve) => { releasePage = resolve; });
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/v1/sandbox/tenants') {
+      return Response.json({ api_key: `fixture-example-key-${++tenantRequests}` });
+    }
+    assert.equal(url.pathname, '/v1/ndr');
+    assert.equal(init?.method, 'GET');
+    assert.equal(url.searchParams.get('status'), 'open');
+    assert.equal(url.searchParams.get('per_page'), '20');
+    const tenant = new Headers(init?.headers).get('Authorization')?.slice(-1);
+    const secondPage = url.searchParams.get('page') === '2';
+    if (!secondPage) { pageStarted(); await pageGate; }
+    const records = cities.map((city, index) => makeNdr({
+      awb: `TEST-${tenant}-${index}`,
+      ndr_id: `NDR-${tenant}-${index}`,
+      reason_code: reasons[index % reasons.length], brand: brands[index],
+      address: { ...makeNdr().address, city },
+    }));
+    return Response.json({ data: records.slice(secondPage ? 3 : 0, secondPage ? 6 : 3), next_page: secondPage ? null : 2 });
+  });
+  const send = (cookie?: string, options?: { body?: string; headers?: HeadersInit }) => loadExamples(new NextRequest('http://localhost/api/tms/examples', {
+    method: 'POST', headers: cookie ? { cookie } : {}, ...options,
+  }));
+  const bootstrap = await send();
+  assert.equal(bootstrap.status, 428);
+  assert.equal(tenantRequests, 0);
+  const owner = bootstrap.headers.get('set-cookie')!.split(';')[0];
+  const other = 'dellos_demo_session=' + 'c'.repeat(48);
+  const first = send(owner);
+  await firstPage;
+  try { assert.equal((await send(owner)).status, 409); } finally { releasePage(); }
+  assert.equal((await first).status, 503);
+  const recovered = await send(owner);
+  assert.deepEqual(await recovered.json(), { count: 6, added: 4 });
+  assert.equal(recovered.headers.get('Cache-Control'), 'private, no-store');
+  assert.deepEqual(await (await send(owner, { headers: { cookie: owner, 'content-length': '0' } })).json(), { count: 6, added: 0 });
+  const ownerId = getDemoSession(new NextRequest('http://localhost/', { headers: { cookie: owner } }));
+  const cases = await store.listCases(ownerId);
+  assert.equal(new Set(cases.map((c) => c.reason_code)).size, 5);
+  assert.equal(new Set(cases.map((c) => c.address.city)).size, 6);
+  assert.equal(new Set(cases.map((c) => c.brand)).size, 6);
+  assert.ok(cases.every((c) => c.sandbox_example && !c.tms_action_confirmed && !c.final_delivery_status && c.messages.every((m) => m.role === 'agent')));
+  const takeover = cases.find((c) => c.human_takeover);
+  assert.ok(takeover);
+  assert.ok(takeover.timeline.some((event) => event.event === 'HUMAN_TAKEOVER'));
+  assert.deepEqual(getReminderAction(takeover, Date.now()), { action: 'skipped', reason: 'human_takeover' });
+  assert.notEqual(cases[0].address.line1, makeNdr().address.line1);
+  assert.ok(cases[0].protected_address_data);
+  assert.deepEqual(await (await send(other)).json(), { count: 6, added: 6 });
+  assert.equal(tenantRequests, 2);
+  const target = cases[0].conversation_id;
+  const detail = (cookie: string) => getOpsCase(new NextRequest('http://localhost/', { headers: { cookie } }), { params: Promise.resolve({ id: target }) });
+  assert.equal((await detail(owner)).status, 200);
+  assert.equal((await detail(other)).status, 404);
+  assert.equal((await send(owner, { headers: { cookie: owner, 'sec-fetch-site': 'cross-site' } })).status, 403);
+  assert.equal((await send(owner, { body: '{}' })).status, 400);
+});
+
+test('Display formatters show India time and rupee grouping without changing stored values', () => {
+  assert.match(formatIst('2026-12-28T01:15:00Z'), /28 Dec.*06:45.*IST/);
+  assert.equal(formatIst('invalid'), 'Unavailable');
+  assert.equal(formatInr(123456.5), '₹1,23,456.50');
+});
 
 test('Active queue keeps actionable cases ahead of routine work and keeps terminal conversations in history', () => {
   const row = (awb: string, status: CaseStatus, updatedAt: string, takeover = false) => ({
@@ -79,6 +162,8 @@ test('Active queue keeps actionable cases ahead of routine work and keeps termin
   assert.deepEqual(getCaseQueue(cases, { ...filters, view: 'history' }, now).map((c) => c.awb), ['CLOSED', 'STOPPED']);
   assert.deepEqual(getCaseQueue(cases, { ...filters, view: 'attention', query: 'uncertain' }, now).map((c) => c.awb), ['UNCERTAIN']);
   assert.deepEqual(getCaseQueue(cases, { ...filters, view: 'waiting' }, now).map((c) => c.awb), ['WAITING']);
+  assert.deepEqual(getCaseQueue(cases, { ...filters, view: 'all', stage: 'tms_confirmed' }, now).map((c) => c.awb), ['TAKEOVER', 'CLOSED']);
+  assert.deepEqual(getCaseQueue(cases, { ...filters, view: 'all', stage: 'needs_attention' }, now).map((c) => c.awb), ['TAKEOVER', 'UNCERTAIN']);
 });
 
 test('PII masking strips phone numbers, emails, pincodes, addresses, and bearer keys', () => {
@@ -1204,6 +1289,7 @@ test('Recovery pipeline stage counts and clickable stage filters match real case
     {
       status: 'AWAITING_CUSTOMER' as const,
       human_takeover: false,
+      opted_out: false,
       tms_action_confirmed: false,
       reason_code: 'CUSTOMER_NOT_REACHABLE',
       messages: [{ id: '1', role: 'agent' as const, text: 'Hi', at: '2026-12-23T00:00:00Z' }],
@@ -1211,6 +1297,7 @@ test('Recovery pipeline stage counts and clickable stage filters match real case
     {
       status: 'RESOLVED_REATTEMPT' as const,
       human_takeover: false,
+      opted_out: false,
       tms_action_confirmed: true,
       reason_code: 'CUSTOMER_NOT_REACHABLE',
       messages: [
@@ -1221,6 +1308,7 @@ test('Recovery pipeline stage counts and clickable stage filters match real case
     {
       status: 'NEEDS_ATTENTION' as const,
       human_takeover: true,
+      opted_out: false,
       tms_action_confirmed: false,
       reason_code: 'ADDRESS_ISSUE',
       messages: [{ id: '4', role: 'customer' as const, text: 'Nobody called', at: '2026-12-23T00:02:00Z' }],
