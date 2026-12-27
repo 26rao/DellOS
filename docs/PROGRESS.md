@@ -2,6 +2,12 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Shared judge showcase
+
+- Fresh browsers see the same three reviewed recordings without inheriting another visitor's cases. The static detail pages carry sanitized conversations, recorded activity, and verified TMS results. The examples are excluded from queue metrics, mutations and scheduler work.
+- Captured against a new organizer mock-TMS tenant with synthetic customer turns and DellOS's regular confirmation flow. Separate shipment reads verified a morning reattempt for Bombay Shaving Co in Pune, `PREPAID_PENDING` for Plum in Hyderabad, and `RTO_CONFIRMED` for Sugar Cosmetics in Bengaluru. The recorded TMS state is historical. The preload requires no live tenant key.
+- Chrome checked a fresh session, direct links, refresh, a second independent session and private case creation with a disposable loopback fixture. Both sessions saw matching snapshots, and the second session could not read or mutate the first session's case. The local database hash was unchanged. Four focused checks, 62 tests, typecheck and production build passed. The pilot eval returned 285 passes, zero failures and 15 STOP-policy conflicts.
+
 ## Logistics control center redesign
 
 - Started from `19a0250`. The dashboard now has an icon rail, header search, four session KPIs, a staged recovery chart and an Operations Brief above the issue and city breakdowns. The queue and case workspace keep their existing data and actions. The Brief separates recorded desk attention from unblocked confirmation proposals. The chart uses session counts and retains the final-delivery evidence requirement.

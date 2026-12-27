@@ -1,0 +1,208 @@
+[
+  {
+    "slug": "reattempt",
+    "issue": "CUSTOMER_NOT_REACHABLE",
+    "brand": "Bombay Shaving Co",
+    "city": "Pune",
+    "verifiedAt": "2026-12-27T10:12:42.367Z",
+    "conversation": [
+      {
+        "role": "agent",
+        "text": "Your Bombay Shaving Co order [shipment] (₹1149 COD) could not be delivered because you were unreachable. Would you like to reschedule delivery (today to 3 days ahead, no Sundays — morning/afternoon/evening), or cancel it? Reply STOP to opt out.",
+        "at": "2026-12-27T10:12:41.549Z"
+      },
+      {
+        "role": "customer",
+        "text": "Please reattempt delivery on 2026-12-28 in the morning.",
+        "at": "2026-12-27T10:12:41.568Z"
+      },
+      {
+        "role": "agent",
+        "text": "Please confirm: reschedule delivery for 2026-12-28 (morning). Reply \"Yes, correct\" to confirm or share a different date/slot.",
+        "at": "2026-12-27T10:12:41.605Z"
+      },
+      {
+        "role": "customer",
+        "text": "Yes, correct.",
+        "at": "2026-12-27T10:12:41.610Z"
+      },
+      {
+        "role": "agent",
+        "text": "Done! Your delivery for order [shipment] is scheduled for 2026-12-28 (morning).",
+        "at": "2026-12-27T10:12:42.231Z"
+      }
+    ],
+    "timeline": [
+      {
+        "event": "NDR_RECEIVED",
+        "at": "2026-12-27T10:12:41.541Z"
+      },
+      {
+        "event": "OUTREACH_SENT",
+        "at": "2026-12-27T10:12:41.549Z"
+      },
+      {
+        "event": "CUSTOMER_REPLIED",
+        "at": "2026-12-27T10:12:41.568Z"
+      },
+      {
+        "event": "CONFIRMATION_REQUESTED",
+        "at": "2026-12-27T10:12:41.605Z"
+      },
+      {
+        "event": "CUSTOMER_REPLIED",
+        "at": "2026-12-27T10:12:41.610Z"
+      },
+      {
+        "event": "CUSTOMER_CONFIRMED_ACTION",
+        "at": "2026-12-27T10:12:41.619Z"
+      },
+      {
+        "event": "TMS_WRITE_CONFIRMED",
+        "at": "2026-12-27T10:12:42.229Z"
+      }
+    ],
+    "result": {
+      "action": "reattempt",
+      "status": "REATTEMPT_SCHEDULED",
+      "date": "2026-12-28",
+      "slot": "morning"
+    }
+  },
+  {
+    "slug": "prepaid",
+    "issue": "COD_NOT_READY",
+    "brand": "Plum",
+    "city": "Hyderabad",
+    "verifiedAt": "2026-12-27T10:12:42.759Z",
+    "conversation": [
+      {
+        "role": "agent",
+        "text": "Hi! Your Plum COD order [shipment] (₹899 COD) could not be delivered as cash was not ready. Would you like to switch to prepaid online payment (UPI link), or reschedule delivery? Reply STOP to opt out.",
+        "at": "2026-12-27T10:12:42.413Z"
+      },
+      {
+        "role": "customer",
+        "text": "I do not have cash. Please send me a link to pay online.",
+        "at": "2026-12-27T10:12:42.418Z"
+      },
+      {
+        "role": "agent",
+        "text": "Please confirm: switch your order (₹899) from COD to prepaid online payment so we can send you a payment link. Reply \"Yes, correct\" to confirm.",
+        "at": "2026-12-27T10:12:42.420Z"
+      },
+      {
+        "role": "customer",
+        "text": "Yes, correct.",
+        "at": "2026-12-27T10:12:42.424Z"
+      },
+      {
+        "role": "agent",
+        "text": "Done! Your order [shipment] has been switched to online payment. Simulated payment link (sandbox): [sandbox link omitted]",
+        "at": "2026-12-27T10:12:42.630Z"
+      }
+    ],
+    "timeline": [
+      {
+        "event": "NDR_RECEIVED",
+        "at": "2026-12-27T10:12:42.413Z"
+      },
+      {
+        "event": "OUTREACH_SENT",
+        "at": "2026-12-27T10:12:42.414Z"
+      },
+      {
+        "event": "CUSTOMER_REPLIED",
+        "at": "2026-12-27T10:12:42.418Z"
+      },
+      {
+        "event": "CONFIRMATION_REQUESTED",
+        "at": "2026-12-27T10:12:42.420Z"
+      },
+      {
+        "event": "CUSTOMER_REPLIED",
+        "at": "2026-12-27T10:12:42.424Z"
+      },
+      {
+        "event": "CUSTOMER_CONFIRMED_ACTION",
+        "at": "2026-12-27T10:12:42.425Z"
+      },
+      {
+        "event": "TMS_WRITE_CONFIRMED",
+        "at": "2026-12-27T10:12:42.630Z"
+      }
+    ],
+    "result": {
+      "action": "prepaid",
+      "status": "PREPAID_PENDING"
+    }
+  },
+  {
+    "slug": "rto",
+    "issue": "CUSTOMER_REFUSED",
+    "brand": "Sugar Cosmetics",
+    "city": "Bengaluru",
+    "verifiedAt": "2026-12-27T10:12:42.916Z",
+    "conversation": [
+      {
+        "role": "agent",
+        "text": "Hi! Our courier marked your Sugar Cosmetics order [shipment] (₹1399 COD) as refused. Would you still like us to re-attempt delivery (share date & slot), or confirm returning this order (RTO)? Reply STOP to opt out.",
+        "at": "2026-12-27T10:12:42.820Z"
+      },
+      {
+        "role": "customer",
+        "text": "Please cancel this order and return it to the sender.",
+        "at": "2026-12-27T10:12:42.823Z"
+      },
+      {
+        "role": "agent",
+        "text": "Please confirm: cancel order [shipment] and return it to origin (RTO)? Reply \"Yes, correct\" to confirm.",
+        "at": "2026-12-27T10:12:42.824Z"
+      },
+      {
+        "role": "customer",
+        "text": "Yes, correct.",
+        "at": "2026-12-27T10:12:42.825Z"
+      },
+      {
+        "role": "agent",
+        "text": "Done! Your order [shipment] is confirmed for return.",
+        "at": "2026-12-27T10:12:42.874Z"
+      }
+    ],
+    "timeline": [
+      {
+        "event": "NDR_RECEIVED",
+        "at": "2026-12-27T10:12:42.820Z"
+      },
+      {
+        "event": "OUTREACH_SENT",
+        "at": "2026-12-27T10:12:42.820Z"
+      },
+      {
+        "event": "CUSTOMER_REPLIED",
+        "at": "2026-12-27T10:12:42.823Z"
+      },
+      {
+        "event": "CONFIRMATION_REQUESTED",
+        "at": "2026-12-27T10:12:42.824Z"
+      },
+      {
+        "event": "CUSTOMER_REPLIED",
+        "at": "2026-12-27T10:12:42.825Z"
+      },
+      {
+        "event": "CUSTOMER_CONFIRMED_ACTION",
+        "at": "2026-12-27T10:12:42.826Z"
+      },
+      {
+        "event": "TMS_WRITE_CONFIRMED",
+        "at": "2026-12-27T10:12:42.873Z"
+      }
+    ],
+    "result": {
+      "action": "rto",
+      "status": "RTO_CONFIRMED"
+    }
+  }
+]

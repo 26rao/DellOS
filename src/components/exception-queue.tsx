@@ -182,11 +182,11 @@ export function ExceptionQueue({
             {loadError ? 'Queue unavailable' : !cases.length ? 'No cases yet' : activeIsEmpty ? 'Active queue is clear' : hasFilters ? 'No cases match these filters' : history ? 'No resolved cases yet' : 'No cases in this view'}
           </h3>
           <p className="mx-auto mt-1.5 max-w-xs text-xs leading-relaxed text-slate-600">
-            {loadError ? 'Refresh the console to load cases.' : !cases.length ? 'Load real mock-TMS records with recorded brands and cities, or create a single test case.' : activeIsEmpty ? 'Closed conversations are available in History.' : hasFilters ? 'Reset filters to see this queue again.' : history ? 'Closed conversations appear here.' : 'Choose another queue view.'}
+            {loadError ? 'Refresh the console to load cases.' : !cases.length ? 'Load practice cases from the mock TMS or create a single test case in this browser session.' : activeIsEmpty ? 'Closed conversations are available in History.' : hasFilters ? 'Reset filters to see this queue again.' : history ? 'Closed conversations appear here.' : 'Choose another queue view.'}
           </p>
           {!loadError && !cases.length && <div className="mt-4 flex flex-wrap justify-center gap-2">
             <button type="button" onClick={onLoadExamples} disabled={loadingExamples} className="ops-primary">
-              <Layers3 className="size-4" aria-hidden="true" /> {loadingExamples ? 'Loading examples…' : examplesFailed ? 'Retry loading examples' : 'Load sandbox examples'}
+              <Layers3 className="size-4" aria-hidden="true" /> {loadingExamples ? 'Loading practice cases…' : examplesFailed ? 'Retry loading practice cases' : 'Load practice cases'}
             </button>
             <button type="button" onClick={onCreate} className="ops-secondary">Create test case</button>
           </div>}

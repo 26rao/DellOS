@@ -40,6 +40,7 @@ import {
 } from '@/lib/stages';
 import { CityBreakdown, IssueBreakdown, RecoveryFlowHero } from '@/components/RecoveryHero';
 import { OperationsBrief } from '@/components/OperationsBrief';
+import { ShowcaseShelf } from '@/components/ShowcaseShelf';
 import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/components/case-status';
 import { ExceptionQueue, nextCaseStep } from '@/components/exception-queue';
 import { getCaseCities, isCaseHistory, needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
@@ -1137,7 +1138,7 @@ export default function DeliveryExceptionsPage() {
                   else void loadExamples();
                 }}>
                 {examplesLoading ? <RefreshCw className="size-4 motion-safe:animate-spin" aria-hidden="true" /> : <Layers3 className="size-4" aria-hidden="true" />}
-                {examplesLoading ? 'Loading examples…' : examplesLoaded ? 'Browse cases' : examplesError ? 'Retry loading examples' : 'Load sandbox examples'}
+                {examplesLoading ? 'Loading practice cases…' : examplesLoaded ? 'Browse my cases' : examplesError ? 'Retry loading practice cases' : 'Load practice cases'}
               </button>
             </div>
           </div>
@@ -1160,16 +1161,17 @@ export default function DeliveryExceptionsPage() {
           {examplesLoading && <p role="status" className="ops-inline-note">Reading up to six records from an isolated mock TMS tenant. This may take a few seconds.</p>}
           {examplesError && <p role="alert" id="examples-error" className="ops-inline-note ops-inline-error">{examplesError}</p>}
           {caseLinkUnavailable && <p role="status" className="ops-inline-note">This case link is unavailable in this sandbox session.</p>}
+          <ShowcaseShelf />
           {showGuide && (
             <section className="judge-guide control-guide" aria-label="First-visit guide">
               <details>
-                <summary><BookOpen aria-hidden="true" /><strong>Try the sandbox</strong><span>Load examples, reply in chat, and check the TMS result.</span><ChevronDown aria-hidden="true" /></summary>
+                <summary><BookOpen aria-hidden="true" /><strong>Try the sandbox</strong><span>Open a practice case, reply in chat, and check the TMS result.</span><ChevronDown aria-hidden="true" /></summary>
                 <ol>
-                  <li>Load sandbox examples and open a case.</li>
+                  <li>Create a test case or load practice cases, then open one from your queue.</li>
                   <li>Use <strong>Customer chat</strong> to reply and confirm an action.</li>
                   <li>Return to check the <strong>Activity timeline</strong> and TMS result.</li>
                 </ol>
-                <p>One example starts in human takeover. Choose a waiting case to try automation.</p>
+                <p>One practice case starts in human takeover. Choose a waiting case to try automation.</p>
               </details>
               <button type="button" className="ops-icon-button" onClick={dismissGuide} aria-label="Dismiss first-visit guide">
                 <X className="size-4" aria-hidden="true" />

@@ -39,6 +39,7 @@ import {
 } from '../src/lib/safety';
 import { computeMetrics } from '../src/lib/metrics';
 import { formatInr, formatIst } from '../src/lib/display-format';
+import { showcaseCases } from '../src/lib/showcase';
 import type { ChatMessage, ConversationCase, TmsNdrEvent, TmsShipment, CaseStatus } from '../src/lib/types';
 
 process.env.ADDRESS_DATA_KEY = randomBytes(32).toString('base64');
@@ -139,6 +140,25 @@ test('Display formatters show India time and rupee grouping without changing sto
   assert.match(formatIst('2026-12-28T01:15:00Z'), /28 Dec.*06:45.*IST/);
   assert.equal(formatIst('invalid'), 'Unavailable');
   assert.equal(formatInr(123456.5), '₹1,23,456.50');
+});
+
+test('Public showcase contains only reviewed projections and cannot be addressed as a private case', async () => {
+  assert.deepEqual(showcaseCases.map((c) => [c.slug, c.result.status]), [
+    ['reattempt', 'REATTEMPT_SCHEDULED'], ['prepaid', 'PREPAID_PENDING'], ['rto', 'RTO_CONFIRMED'],
+  ]);
+  assert.equal(new Set(showcaseCases.map((c) => c.city)).size, 3);
+  assert.equal(new Set(showcaseCases.map((c) => c.brand)).size, 3);
+  const request = new NextRequest('https://sandbox.example.test/', { headers: { cookie: 'dellos_demo_session=' + 'a'.repeat(48) } });
+  for (const c of showcaseCases) {
+    assert.deepEqual(Object.keys(c).sort(), ['brand', 'city', 'conversation', 'issue', 'result', 'slug', 'timeline', 'verifiedAt']);
+    assert.ok(c.conversation.every((message) => Object.keys(message).sort().join(',') === 'at,role,text'));
+    assert.ok(c.timeline.every((event) => Object.keys(event).sort().join(',') === 'at,event'));
+    assert.ok(c.timeline.some((event) => event.event === 'CUSTOMER_CONFIRMED_ACTION'));
+    assert.ok(c.timeline.some((event) => event.event === 'TMS_WRITE_CONFIRMED' || event.event === 'TMS_WRITE_RECONCILED_CONFIRMED'));
+    assert.ok(c.timeline.every((event) => Date.parse(event.at) <= Date.parse(c.verifiedAt)));
+    assert.doesNotMatch(JSON.stringify(c), /https?:\/\/|\bconv_[a-f0-9]+|\b\d{6,}\b|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i);
+    assert.equal((await getOpsCase(request, { params: Promise.resolve({ id: c.slug }) })).status, 404);
+  }
 });
 
 test('Operations brief separates recorded attention from unblocked customer confirmations', () => {
