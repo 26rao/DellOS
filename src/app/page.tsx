@@ -400,12 +400,13 @@ export default function DeliveryExceptionsPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [closeCase]);
 
-  const stageCounts = useMemo(() => computeRecoveryCounts(allCases), [allCases]);
+  const operationalCases = useMemo(() => allCases.filter((c) => !c.sandbox_example), [allCases]);
+  const stageCounts = useMemo(() => computeRecoveryCounts(operationalCases), [operationalCases]);
   const examplesLoaded = examplesCount !== null || allCases.filter((c) => c.sandbox_example).length >= exampleLimit;
-  const issueBreakdown = useMemo(() => computeIssueBreakdown(allCases), [allCases]);
-  const operationsBrief = useMemo(() => summarizeOperations(allCases), [allCases]);
-  const activeCities = useMemo(() => getCaseCities(allCases).filter((city) => city.active > 0)
-    .sort((a, b) => b.active - a.active || a.label.localeCompare(b.label)), [allCases]);
+  const issueBreakdown = useMemo(() => computeIssueBreakdown(operationalCases), [operationalCases]);
+  const operationsBrief = useMemo(() => summarizeOperations(operationalCases), [operationalCases]);
+  const activeCities = useMemo(() => getCaseCities(operationalCases).filter((city) => city.active > 0)
+    .sort((a, b) => b.active - a.active || a.label.localeCompare(b.label)), [operationalCases]);
   const jumpToQueue = () => {
     document.getElementById('queue-title')?.focus();
   };
@@ -929,22 +930,59 @@ export default function DeliveryExceptionsPage() {
           <ProductBrand />
         </div>
         <nav aria-label="Operations navigation">
-          <a href="#main-content" aria-current="page" aria-label="Delivery exceptions" title="Delivery exceptions">
-            <Inbox aria-hidden="true" />
-          </a>
-          <Link href={selected ? `/chat?caseId=${selected.conversation_id}` : '/chat'} aria-label="Simulated customer chat" title="Simulated customer chat">
-            <MessageSquare aria-hidden="true" />
-          </Link>
-          <button type="button" aria-label="Brand rules" title="Brand rules" onClick={() => {
-            void fetchBrands();
-            setShowBrandModal(true);
-          }}><Settings2 aria-hidden="true" /></button>
+          <div className="control-rail-group">
+            <span className="control-rail-label">Operations</span>
+            <a href="#main-content" className="control-rail-item" aria-current="page">
+              <Inbox aria-hidden="true" />
+              <span>Delivery exceptions</span>
+              <span className="control-rail-count">{operationalCases.length}</span>
+            </a>
+            <Link href={selected ? `/chat?caseId=${selected.conversation_id}` : '/chat'} className="control-rail-item">
+              <MessageSquare aria-hidden="true" />
+              <span>Customer chat</span>
+            </Link>
+            <a href="#showcase-title" className="control-rail-item">
+              <ShieldCheck aria-hidden="true" />
+              <span>Shared showcase</span>
+            </a>
+          </div>
+          <div className="control-rail-group">
+            <span className="control-rail-label">Workspace</span>
+            <button type="button" className="control-rail-item" onClick={() => {
+              setExamplesError(null);
+              setShowDemoModal(true);
+            }}>
+              <Layers3 aria-hidden="true" />
+              <span>Explore Demo Cases</span>
+            </button>
+            <button type="button" className="control-rail-item" onClick={() => {
+              void fetchBrands();
+              setShowBrandModal(true);
+            }}>
+              <Settings2 aria-hidden="true" />
+              <span>Brand rules</span>
+            </button>
+            <button type="button" className="control-rail-item" onClick={() => {
+              setPollError(null);
+              setShowPollModal(true);
+            }}>
+              <RefreshCw aria-hidden="true" />
+              <span>Fetch from TMS</span>
+            </button>
+          </div>
         </nav>
-        <button type="button" className="control-rail-health" onClick={() => setShowSystemStatus(true)}
-          aria-label={`System status: ${systemOk === true ? 'healthy' : systemOk === false ? 'degraded' : 'not checked'}`} title="System status">
-          <Activity aria-hidden="true" />
-          <span aria-hidden="true" data-health={systemOk === true ? 'ok' : systemOk === false ? 'degraded' : 'unknown'} />
-        </button>
+        <div className="control-rail-footer">
+          <button type="button" className="control-rail-health" onClick={() => setShowSystemStatus(true)}
+            aria-label={`System status: ${systemOk === true ? 'healthy' : systemOk === false ? 'degraded' : 'not checked'}`}>
+            <span className="control-rail-health-dot" aria-hidden="true" data-health={systemOk === true ? 'ok' : systemOk === false ? 'degraded' : 'unknown'} />
+            <span className="min-w-0">
+              <span className="block font-semibold leading-tight text-slate-100">System status</span>
+              <span className="control-rail-health-meta">
+                {systemOk === true ? 'All checks healthy' : systemOk === false ? 'Action needed' : 'Sandbox · No login'}
+              </span>
+            </span>
+          </button>
+        </div>
       </aside>
 
       {/* Mobile Nav Drawer */}
@@ -1002,9 +1040,10 @@ export default function DeliveryExceptionsPage() {
                 </button>
                 <ProductBrand />
               </div>
-              <div className="control-page-context">
-                <h1>Delivery exceptions</h1>
-                <p className="control-disclosure"><span>Public sandbox</span> <span>No login · Customer chat is simulated</span></p>
+              <div className="control-breadcrumb" aria-label="Breadcrumb">
+                <span>Operations</span>
+                <span aria-hidden="true">/</span>
+                <strong>Delivery exceptions</strong>
               </div>
             </div>
 
@@ -1145,6 +1184,15 @@ export default function DeliveryExceptionsPage() {
         )}
 
         <main id="main-content" className="control-main">
+          <header className="control-page-header">
+            <div>
+              <h1>Delivery exceptions</h1>
+              <p className="control-disclosure">
+                <span className="control-disclosure-pill">Public sandbox</span>
+                <span>No login · Customer chat is simulated · Mock TMS write-back</span>
+              </p>
+            </div>
+          </header>
           {caseLinkUnavailable && <p role="status" className="ops-inline-note">This case link is unavailable in this sandbox session.</p>}
           <ShowcaseShelf />
           {/* Disconnected / Load Error Banner */}
@@ -1230,14 +1278,14 @@ export default function DeliveryExceptionsPage() {
           </div>
           </section>
           <div className="control-analytics">
-            <RecoveryFlowHero counts={stageCounts} total={allCases.length} loading={loading}
-              unavailable={Boolean(loadError) && !allCases.length} activeStage={queueFilters.stage} onJump={jumpToQueue}
+            <RecoveryFlowHero counts={stageCounts} total={operationalCases.length} loading={loading}
+              unavailable={Boolean(loadError) && !operationalCases.length} activeStage={queueFilters.stage} onJump={jumpToQueue}
               onSelectStage={selectRecoveryStage} />
-            <OperationsBrief summary={operationsBrief} loading={loading} unavailable={Boolean(loadError) && !allCases.length}
+            <OperationsBrief summary={operationsBrief} loading={loading} unavailable={Boolean(loadError) && !operationalCases.length}
               onOpen={(id, trigger) => openCase(id, trigger, true)}
               onReview={() => openQueue({ view: operationsBrief.attention.length ? 'attention' : 'active' })} />
           </div>
-          {!loading && allCases.length > 0 && (
+          {!loading && (
             <div className="control-breakdowns">
               <IssueBreakdown items={issueBreakdown} activeReason={queueFilters.issue}
                 reasonLabels={REASON_LABELS} onSelectReason={(issue) => openQueue(issue ? { issue, view: 'all' } : {})} />

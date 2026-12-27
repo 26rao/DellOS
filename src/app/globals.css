@@ -2,11 +2,29 @@
 
 :root {
   color-scheme: light;
-  --ops-bg: #edf2f8;
-  --ops-ink: #101b2e;
+  /* Core palette tokens */
+  --ops-bg: #f4f6fa;
+  --ops-surface: #ffffff;
+  --ops-surface-subtle: #f8fafc;
+  --ops-ink: #0f172a;
+  --ops-ink-muted: #475569;
+  --ops-ink-subtle: #64748b;
+  --ops-line: #e2e8f0;
+  --ops-line-strong: #cbd5e1;
+  --ops-navy: #0f1f38;
+  --ops-navy-elevated: #172b4d;
+  --ops-navy-border: #22385b;
   --ops-blue: #1d4ed8;
-  --ops-line: #dce4ef;
-  --ops-surface: #fff;
+  --ops-blue-hover: #1e40af;
+  --ops-teal: #0f766e;
+  --ops-amber: #b45309;
+  --ops-red: #be123c;
+  /* Radii & elevation */
+  --ops-radius-sm: 0.5rem;
+  --ops-radius-md: 0.65rem;
+  --ops-radius-lg: 0.875rem;
+  --ops-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 14px -8px rgba(15, 23, 42, 0.08);
+  --ops-shadow-hover: 0 2px 6px rgba(15, 23, 42, 0.06), 0 10px 22px -12px rgba(15, 23, 42, 0.14);
 }
 
 body {
@@ -27,8 +45,8 @@ body {
 .ops-surface {
   background: var(--ops-surface);
   border: 1px solid var(--ops-line);
-  border-radius: 1rem;
-  box-shadow: 0 1px 2px #111c3310, 0 6px 18px -12px #101b2e30;
+  border-radius: var(--ops-radius-lg);
+  box-shadow: var(--ops-shadow-card);
 }
 .ops-workbench {
   display: grid;
@@ -130,8 +148,8 @@ body {
   text-align: left;
   transition: background-color 160ms, box-shadow 160ms;
 }
-.queue-case:hover { background: #f5f8fd; }
-.queue-case-selected { background: #edf4ff; box-shadow: inset 3px 0 #2563eb; }
+.queue-case:hover { background: #f8fafc; }
+.queue-case-selected { background: #eff6ff; box-shadow: inset 3px 0 var(--ops-blue); }
 .queue-action { grid-column: 1 / 3; grid-row: 2; }
 .queue-chevron { grid-column: 3; grid-row: 1 / 3; }
 @container case-queue (max-width: 352px) {
@@ -275,7 +293,7 @@ body {
 .queue-case, .queue-filter, .queue-view {
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
 }
-.queue-case[aria-pressed="true"] { box-shadow: inset 3px 0 #0f766e; }
+.queue-case[aria-pressed="true"] { box-shadow: inset 3px 0 var(--ops-blue); }
 .case-evidence-tile { transition: background-color 160ms ease, border-color 160ms ease; }
 @media (prefers-reduced-motion: reduce) {
   .queue-case, .queue-filter, .queue-view, .case-evidence-tile { transition: none; }

@@ -26,7 +26,7 @@ export function RecoveryFlowHero({
       {loading || unavailable || total === 0 ? (
         <div className="recovery-empty" role={loading ? 'status' : undefined}>
           <Activity aria-hidden="true" />
-          <p>{loading ? 'Loading recovery activity…' : unavailable ? 'Recovery activity is unavailable. Retry loading cases.' : 'Create a test case or select Explore Demo Cases to see activity in your session.'}</p>
+          <p>{loading ? 'Loading recovery activity…' : unavailable ? 'Recovery activity is unavailable. Retry loading cases.' : 'No operational cases yet. Create a test case or load isolated demo cases to preview.'}</p>
         </div>
       ) : (
         <div className="recovery-chart">
@@ -68,25 +68,29 @@ export function IssueBreakdown({ items, activeReason, reasonLabels, onSelectReas
     <section className="ops-surface breakdown-card" aria-labelledby="issues-heading">
       <header className="control-card-heading">
         <span className="breakdown-icon issue-icon"><ChartPie aria-hidden="true" /></span>
-        <h2 id="issues-heading">Delivery issues</h2>
+        <div>
+          <h2 id="issues-heading">NDR reason distribution</h2>
+          <p>Operational cases only (demo examples excluded)</p>
+        </div>
       </header>
       {items.length ? <>
-        <div className="issue-segments" aria-hidden="true">
-          {items.map(({ reason, count }, i) => (
-            <span key={reason} style={{ flexGrow: count, background: issueColors[i % issueColors.length] }}
+        <div className="issue-segments" role="img" aria-label={items.map((x) => `${reasonLabels[x.reason] ?? x.reason}: ${x.count} (${x.pct}%)`).join(', ')}>
+          {items.map(({ reason, count, pct }, i) => (
+            <span key={reason} title={`${reasonLabels[reason] ?? reason}: ${count} (${pct}%)`}
+              style={{ flexGrow: count, background: issueColors[i % issueColors.length] }}
               data-dimmed={Boolean(activeReason && activeReason !== reason)} />
           ))}
         </div>
         <div className="breakdown-options" role="group" aria-label="Filter cases by issue">
-          {items.map(({ reason, count }, i) => (
+          {items.map(({ reason, count, pct }, i) => (
             <button type="button" key={reason} aria-pressed={reason === activeReason}
               onClick={() => onSelectReason(reason === activeReason ? '' : reason)}>
               <span aria-hidden="true" className="issue-key" style={{ background: issueColors[i % issueColors.length] }} />
-              {reasonLabels[reason] ?? reason} <strong>{count}</strong>
+              {reasonLabels[reason] ?? reason} <strong>{count}</strong> <span className="text-[10px] text-slate-500">({pct}%)</span>
             </button>
           ))}
         </div>
-      </> : <p className="breakdown-empty">Issue counts appear when cases are loaded.</p>}
+      </> : <p className="breakdown-empty">Reason breakdown appears once operational cases exist in this session.</p>}
     </section>
   );
 }
@@ -96,20 +100,33 @@ export function CityBreakdown({ cities, activeCity, onSelectCity }: {
   activeCity: string;
   onSelectCity: (city: string) => void;
 }) {
+  const top = cities.slice(0, 4);
+  const maxCount = Math.max(1, ...top.map((c) => c.active));
   return (
     <section className="ops-surface breakdown-card city-cases" aria-labelledby="city-heading">
       <header className="control-card-heading">
         <span className="breakdown-icon city-icon"><MapPin aria-hidden="true" /></span>
-        <h2 id="city-heading">Cases by city</h2><span className="city-caption">{cities.length > 4 ? 'Top 4 active cities' : 'Active queue'}</span>
+        <div>
+          <h2 id="city-heading">Cases by city</h2>
+          <p>{cities.length > 4 ? 'Top 4 active cities' : 'Active operational queue'}</p>
+        </div>
       </header>
-      {cities.length ? <div className="breakdown-options city-options" role="group" aria-label="Open active cases by city">
-        {cities.slice(0, 4).map(({ key, label, active }) => (
-          <button type="button" key={key} aria-pressed={activeCity === key}
-            onClick={() => onSelectCity(activeCity === key ? '' : key)}>
-            {label} <strong>{active}</strong>
-          </button>
-        ))}
-      </div> : <p className="breakdown-empty">No active cases with a recorded city.</p>}
+      {top.length ? (
+        <div className="city-bars" role="group" aria-label="Open active cases by city">
+          {top.map(({ key, label, active }) => (
+            <button type="button" key={key} aria-pressed={activeCity === key}
+              className="city-bar-row" onClick={() => onSelectCity(activeCity === key ? '' : key)}>
+              <span className="city-bar-meta">
+                <span>{label}</span>
+                <strong>{active}</strong>
+              </span>
+              <span className="city-bar-track" aria-hidden="true">
+                <span className="city-bar-fill" style={{ width: `${Math.max(8, Math.round((active / maxCount) * 100))}%` }} />
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : <p className="breakdown-empty">City distribution appears when active cases include a city.</p>}
     </section>
   );
 }
