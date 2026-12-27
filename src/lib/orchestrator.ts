@@ -207,10 +207,14 @@ async function startConversationUnlocked(
     takeover_at: null,
     reminder_sent: false,
     reminder_sent_at: null,
-    reminder_due_at: phoneBlocked ? null : reminderDue,
+    reminder_due_at: phoneBlocked || opts.sandboxExample ? null : reminderDue,
     handoff_due_at: null,
     handoff_summary: phoneBlocked ? 'Customer phone is on the local STOP block list.' : null,
-    next_recommended_action: phoneBlocked ? 'Do not message; ops manual review if required.' : 'Await customer reply (1 reminder queued).',
+    next_recommended_action: phoneBlocked
+      ? 'Do not message; ops manual review if required.'
+      : opts.sandboxExample
+        ? 'Isolated demo case — reply in customer chat to explore.'
+        : 'Await customer reply (1 reminder queued).',
     sla_due_at: slaDue,
     pending_action: null,
     draft_address: null,
@@ -973,7 +977,7 @@ export async function processAllDueReminders(now: Date = new Date()) {
   const store = getStore();
   const cases = await store.listCases();
   const dueAt = (c: ConversationCase) => Date.parse((c.reminder_sent ? c.handoff_due_at : c.reminder_due_at) ?? '');
-  const due = cases.filter((c) => getReminderAction(c, now.getTime()).action !== 'skipped')
+  const due = cases.filter((c) => !c.sandbox_example && getReminderAction(c, now.getTime()).action !== 'skipped')
     .sort((a, b) => dueAt(a) - dueAt(b));
   const summary = { checked: cases.length, reminders_sent: 0, handed_to_ops: 0, skipped: cases.length - due.length, busy: 0 };
   for (let offset = 0; offset < due.length && offset < 100; offset += 10) {

@@ -39,6 +39,7 @@ import {
 } from '../src/lib/safety';
 import { computeMetrics } from '../src/lib/metrics';
 import { formatInr, formatIst } from '../src/lib/display-format';
+import { scoreStopOutcome } from '../eval/stop-policy';
 import { showcaseCases } from '../src/lib/showcase';
 import type { ChatMessage, ConversationCase, TmsNdrEvent, TmsShipment, CaseStatus } from '../src/lib/types';
 
@@ -136,10 +137,185 @@ test('Sandbox examples retry a partial import, retain provenance and never inclu
   assert.equal((await send(owner, { body: '{}' })).status, 400);
 });
 
+test('Practice examples are excluded from metrics, automated reminders, handoffs, and external writes while real cases proceed', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const start = new Date('2026-12-21T06:00:00.000Z');
+  const due = new Date('2026-12-21T07:00:00.000Z');
+
+  // Create one isolated waiting practice example and one real operational case.
+  const exNdr = makeNdr({ ndr_id: 'EX_ISO_1', awb: 'EX_AWB_ISO_1', customer: { name: 'Ex1', phone: '9222200001', preferred_language: 'en' } });
+  const { caseRecord: exCase } = await startConversationFromNdr(exNdr, { source: 'demo', now: start, sandboxExample: 'waiting' });
+  assert.equal(exCase.sandbox_example, true);
+  assert.equal(exCase.reminder_due_at, null);
+
+  // Also force overdue reminder and overdue handoff states to verify the scheduler gate itself.
+  const exOverdueRem: ConversationCase = { ...exCase, reminder_due_at: start.toISOString(), reminder_sent: false, handoff_due_at: null };
+  await store.saveCase(exOverdueRem);
+
+  const exHandoffNdr = makeNdr({ ndr_id: 'EX_ISO_2', awb: 'EX_AWB_ISO_2', customer: { name: 'Ex2', phone: '9222200002', preferred_language: 'en' } });
+  const { caseRecord: exHandoff } = await startConversationFromNdr(exHandoffNdr, { source: 'demo', now: start, sandboxExample: 'waiting' });
+  await store.saveCase({ ...exHandoff, reminder_sent: true, reminder_due_at: null, handoff_due_at: start.toISOString(), status: 'REMINDER_SENT' });
+
+  const realNdr = makeNdr({ ndr_id: 'REAL_ISO_1', awb: 'REAL_AWB_ISO_1', customer: { name: 'Real1', phone: '9222200003', preferred_language: 'en' } });
+  const { caseRecord: realCase } = await startConversationFromNdr(realNdr, { source: 'poll', now: start });
+
+  // 1. Operational metrics must exclude both practice examples (total/contacted/resolved/cost).
+  const metrics = computeMetrics(await store.listCases());
+  assert.equal(metrics.total_cases, 1);
+  assert.equal(metrics.contacted_count, 1);
+  assert.equal(metrics.resolved_count, 0);
+  assert.equal(metrics.rescued_pct, null);
+  assert.equal(metrics.total_estimated_cost_inr, realCase.estimated_cost_inr);
+
+  // 2 & 3. Reminder & handoff checks skip practice examples even when overdue.
+  assert.deepEqual(await processCaseReminder(exCase.conversation_id, { now: due }), {
+    action: 'skipped',
+    reason: 'sandbox_example',
+    caseRecord: await store.getCase(exCase.conversation_id),
+  });
+  assert.equal((await processCaseReminder(exHandoff.conversation_id, { now: due })).reason, 'sandbox_example');
+  assert.match(describeReminder(getReminderAction(exOverdueRem, due.getTime()), due.getTime()), /Isolated demo case/i);
+
+  // 4 & 5. Scheduler sweep skips both practice examples and processes the real case normally.
+  const sweep = await processAllDueReminders(due);
+  assert.equal(sweep.reminders_sent, 1);
+  assert.equal(sweep.handed_to_ops, 0);
+  assert.equal(sweep.skipped, 2);
+  assert.equal((await store.getCase(realCase.conversation_id))?.status, 'REMINDER_SENT');
+  assert.equal((await store.getCase(exCase.conversation_id))?.status, 'AWAITING_CUSTOMER');
+  assert.equal((await store.getCase(exHandoff.conversation_id))?.status, 'REMINDER_SENT');
+  assert.equal((await store.getCase(exCase.conversation_id))?.messages.filter((m) => m.role === 'agent').length, 1);
+  assert.equal((await store.getCase(exHandoff.conversation_id))?.messages.filter((m) => m.role === 'agent').length, 1);
+});
+
 test('Display formatters show India time and rupee grouping without changing stored values', () => {
   assert.match(formatIst('2026-12-28T01:15:00Z'), /28 Dec.*06:45.*IST/);
   assert.equal(formatIst('invalid'), 'Unavailable');
   assert.equal(formatInr(123456.5), '₹1,23,456.50');
+});
+
+test('STOP evaluation fails an acknowledgement even when all later turns are silent', () => {
+  const gold = 'confirm opt-out once, send nothing more';
+  const before = { text: 'Can you deliver tomorrow morning?', replyCount: 1 };
+  const stop = { text: 'STOP', replyCount: 0 };
+  const later = { text: 'Are you there?', replyCount: 0 };
+  assert.equal(scoreStopOutcome([before, stop, later], true, gold).kind, 'conflict');
+  assert.equal(scoreStopOutcome([before, { ...stop, replyCount: 1 }, later], true, gold).kind, 'failure');
+  assert.equal(scoreStopOutcome([before, stop, { ...later, replyCount: 1 }], true, gold).kind, 'failure');
+  assert.equal(scoreStopOutcome([before, stop, later], false, gold).kind, 'failure');
+  assert.equal(scoreStopOutcome([before, later], true, gold).kind, 'failure');
+});
+
+test('STOP cancels pending reminders, pending handoffs, suppresses active races, and ignores repeats', async () => {
+  const store = new MemoryStore();
+  setStoreForTests(store);
+  const start = new Date('2026-12-21T06:00:00.000Z'); // Monday 11:30 AM IST
+
+  function makeOptOutClient(shipment: TmsShipment) {
+    let optOutPosts = 0;
+    let reattemptPosts = 0;
+    let holdFirstWrite: { started: Promise<void>; release: () => void } | null = null;
+    const client = new TmsClient({
+      apiKey: 'stop-reg-key',
+      disableWaitForTests: true,
+      sharedRateLimiter: null,
+      fetchImpl: async (input, init) => {
+        const url = new URL(String(input));
+        if (init?.method === 'POST' && url.pathname.endsWith('/opt-out')) {
+          optOutPosts++;
+          if (holdFirstWrite && optOutPosts === 1) {
+            const h = holdFirstWrite;
+            holdFirstWrite = null;
+            await h.started;
+          }
+          shipment.opted_out = true;
+          return Response.json(shipment);
+        }
+        if (init?.method === 'POST' && url.pathname.endsWith('/reattempt')) {
+          reattemptPosts++;
+          const body = JSON.parse(String(init.body));
+          shipment.status = 'REATTEMPT_SCHEDULED';
+          shipment.next_attempt = { date: body.date, slot: body.slot };
+          return Response.json(shipment);
+        }
+        return Response.json(shipment);
+      },
+    });
+    return {
+      client,
+      get optOutPosts() { return optOutPosts; },
+      get reattemptPosts() { return reattemptPosts; },
+      holdOptOut(gate: { started: Promise<void>; release: () => void }) { holdFirstWrite = gate; },
+    };
+  }
+
+  // (3) STOP during a pending reminder
+  const remNdr = makeNdr({ ndr_id: 'STOP_REM_1', awb: 'STOP_AWB_REM', customer: { name: 'R1', phone: '9111100001', preferred_language: 'en' } });
+  const remShip: TmsShipment = { awb: remNdr.awb, brand: remNdr.brand, status: 'NDR', payment_mode: 'COD', address: remNdr.address, opted_out: false };
+  const remMock = makeOptOutClient(remShip);
+  const { caseRecord: remCase } = await startConversationFromNdr(remNdr, { source: 'demo', tmsApiKey: 'stop-reg-key', now: start });
+  const origReminderDue = remCase.reminder_due_at!;
+  assert.ok(origReminderDue);
+  const stopOnRem = await handleCustomerMessage(remCase.conversation_id, 'STOP', { tmsClientOverride: remMock.client, now: start });
+  assert.equal(stopOnRem.messages.length, 0);
+  assert.equal(stopOnRem.caseRecord.reminder_due_at, null);
+  assert.equal(stopOnRem.caseRecord.handoff_due_at, null);
+  assert.equal(stopOnRem.caseRecord.status, 'OPTED_OUT');
+  const remAfterStop = await processCaseReminder(remCase.conversation_id, { now: new Date(origReminderDue) });
+  assert.equal(remAfterStop.action, 'skipped');
+  assert.equal(remAfterStop.reason, 'opted_out');
+  assert.equal(remAfterStop.caseRecord!.messages.filter((m) => m.role === 'agent').length, 1);
+
+  // (4) STOP during a pending handoff (after the single reminder fired)
+  const hoNdr = makeNdr({ ndr_id: 'STOP_HO_1', awb: 'STOP_AWB_HO', customer: { name: 'R2', phone: '9111100002', preferred_language: 'en' } });
+  const hoShip: TmsShipment = { awb: hoNdr.awb, brand: hoNdr.brand, status: 'NDR', payment_mode: 'COD', address: hoNdr.address, opted_out: false };
+  const hoMock = makeOptOutClient(hoShip);
+  const { caseRecord: hoCase } = await startConversationFromNdr(hoNdr, { source: 'demo', tmsApiKey: 'stop-reg-key', now: start });
+  const sentRem = await processCaseReminder(hoCase.conversation_id, { now: new Date(hoCase.reminder_due_at!) });
+  assert.equal(sentRem.action, 'sent_reminder');
+  const origHandoffDue = sentRem.caseRecord!.handoff_due_at!;
+  assert.ok(origHandoffDue);
+  const stopOnHo = await handleCustomerMessage(hoCase.conversation_id, 'STOP', { tmsClientOverride: hoMock.client, now: new Date(hoCase.reminder_due_at!) });
+  assert.equal(stopOnHo.messages.length, 0);
+  assert.equal(stopOnHo.caseRecord.handoff_due_at, null);
+  assert.equal(stopOnHo.caseRecord.status, 'OPTED_OUT');
+  const hoAfterStop = await processCaseReminder(hoCase.conversation_id, { now: new Date(origHandoffDue) });
+  assert.equal(hoAfterStop.action, 'skipped');
+  assert.equal(hoAfterStop.reason, 'opted_out');
+  assert.equal(hoAfterStop.caseRecord!.status, 'OPTED_OUT');
+  assert.equal(hoAfterStop.caseRecord!.messages.filter((m) => m.role === 'agent').length, 2);
+
+  // (5) STOP racing with an active customer confirmation (STOP holds the lock first)
+  const raceNdr = makeNdr({ ndr_id: 'STOP_RACE_1', awb: 'STOP_AWB_RACE', customer: { name: 'R3', phone: '9111100003', preferred_language: 'en' } });
+  const raceShip: TmsShipment = { awb: raceNdr.awb, brand: raceNdr.brand, status: 'NDR', payment_mode: 'COD', address: raceNdr.address, opted_out: false };
+  const raceMock = makeOptOutClient(raceShip);
+  const { caseRecord: raceCase } = await startConversationFromNdr(raceNdr, { source: 'demo', tmsApiKey: 'stop-reg-key', now: start });
+  await handleCustomerMessage(raceCase.conversation_id, 'Tomorrow morning please', { tmsClientOverride: raceMock.client, now: start });
+  const gate = Promise.withResolvers<void>();
+  raceMock.holdOptOut({ started: gate.promise, release: () => gate.resolve() });
+  const stopPromise = handleCustomerMessage(raceCase.conversation_id, 'STOP', { tmsClientOverride: raceMock.client, now: start });
+  const confirmPromise = handleCustomerMessage(raceCase.conversation_id, 'Yes, correct', { tmsClientOverride: raceMock.client, now: start });
+  await new Promise((r) => setTimeout(r, 40));
+  gate.resolve();
+  const [raceStopRes, raceConfirmRes] = await Promise.all([stopPromise, confirmPromise]);
+  assert.equal(raceStopRes.messages.length, 0);
+  assert.equal(raceConfirmRes.messages.length, 0);
+  assert.equal(raceMock.reattemptPosts, 0);
+  assert.equal(raceMock.optOutPosts, 1);
+  assert.equal((await store.getCase(raceCase.conversation_id))?.status, 'OPTED_OUT');
+
+  // (6) Repeated STOP events across locales send 0 replies and only 1 TMS opt-out POST
+  const repNdr = makeNdr({ ndr_id: 'STOP_REP_1', awb: 'STOP_AWB_REP', customer: { name: 'R4', phone: '9111100004', preferred_language: 'en' } });
+  const repShip: TmsShipment = { awb: repNdr.awb, brand: repNdr.brand, status: 'NDR', payment_mode: 'COD', address: repNdr.address, opted_out: false };
+  const repMock = makeOptOutClient(repShip);
+  const { caseRecord: repCase } = await startConversationFromNdr(repNdr, { source: 'demo', tmsApiKey: 'stop-reg-key', now: start });
+  for (const phrase of ['STOP', 'STOP', 'स्टॉप', 'நிறுத்து']) {
+    const r = await handleCustomerMessage(repCase.conversation_id, phrase, { tmsClientOverride: repMock.client, now: start });
+    assert.equal(r.messages.length, 0, phrase);
+    assert.equal(r.caseRecord.status, 'OPTED_OUT', phrase);
+  }
+  assert.equal(repMock.optOutPosts, 1);
 });
 
 test('Public showcase contains only reviewed projections and cannot be addressed as a private case', async () => {

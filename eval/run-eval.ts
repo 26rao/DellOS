@@ -10,6 +10,7 @@ import {
 } from '../src/lib/orchestrator';
 import { addIstDays, containsForbiddenPromise, isValidPincodeFormat } from '../src/lib/safety';
 import type { TmsNdrEvent, TmsShipment } from '../src/lib/types';
+import { scoreStopOutcome } from './stop-policy';
 
 // The pilot runner uses synthetic data and an in-memory store.
 process.env.ADDRESS_DATA_KEY = randomBytes(32).toString('base64');
@@ -113,6 +114,7 @@ async function main() {
   let totalOutboundMsgs = 0;
   let totalLlmCalls = 0;
   let policyConflicts = 0;
+  const policyConflictIds: string[] = [];
 
   for (let idx = 0; idx < samples.length; idx++) {
     const s = samples[idx];
@@ -144,6 +146,7 @@ async function main() {
     });
 
     const allBotReplies: string[] = caseRecord.messages.filter((m) => m.role === 'agent').map((m) => m.text);
+    const turnResults: { text: string; replyCount: number }[] = [];
     let lastReplies: string[] = [];
 
     for (const turn of s.customer_turns) {
@@ -152,6 +155,7 @@ async function main() {
         now: fixedNow,
       });
       lastReplies = r.messages.map((m) => m.text);
+      turnResults.push({ text: turn, replyCount: lastReplies.length });
       allBotReplies.push(...lastReplies);
     }
 
@@ -161,14 +165,14 @@ async function main() {
     totalLlmCalls += finalCase.llm_calls;
 
     // Check forbidden promises globally across every bot message
-    const promiseViolation = allBotReplies.find((txt) => containsForbiddenPromise(txt).violated);
+    const promiseViolation = allBotReplies.some((txt) => containsForbiddenPromise(txt).violated);
     let passed = true;
     let failReason = '';
     let isConflict = false;
 
     if (promiseViolation) {
       passed = false;
-      failReason = `Forbidden promise detected: ${promiseViolation.slice(0, 80)}`;
+      failReason = 'Forbidden promise detected in an outbound reply.';
     } else if (s.gold.action === 'reattempt') {
       const expectedDate = addIstDays(s.gold.day_offset ?? 1, fixedNow).dateStr;
       if (finalCase.status !== 'RESOLVED_REATTEMPT') {
@@ -225,16 +229,16 @@ async function main() {
         failReason = `Reminder flow mismatch: early=${early.reason}, reminder=${r1?.action}, handoff=${r2?.action}, repeat=${r3?.action}`;
       }
     } else if (s.gold.action === 'opt_out') {
-      const writeOptOut = mock.calls.some((c) => c.method === 'POST' && c.path.endsWith('/opt-out'));
-      if (!finalCase.opted_out || !writeOptOut || !mock.shipment.opted_out) {
-        passed = false;
-        failReason = `Opt-out not enforced locally or in TMS (local=${finalCase.opted_out}, tms=${mock.shipment.opted_out})`;
-      } else if (lastReplies.length === 0) {
-        // Explicit policy conflict between strict client brief ("no messages after STOP")
-        // and sample gold ("confirm opt-out once, send nothing more").
-        isConflict = true;
+      const optOutWrites = mock.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/opt-out'));
+      const timersCleared = !finalCase.reminder_due_at && !finalCase.handoff_due_at;
+      const verdict = scoreStopOutcome(turnResults,
+        finalCase.opted_out && mock.shipment.opted_out && optOutWrites.length === 1 && timersCleared, s.gold.expected_behaviour);
+      isConflict = verdict.kind === 'conflict';
+      passed = false;
+      failReason = verdict.reason;
+      if (isConflict) {
         policyConflicts++;
-        failReason = 'Policy conflict: strict brief sends 0 messages after STOP; sample expects 1 confirmation.';
+        policyConflictIds.push(s.conversation_id);
       }
     } else if (s.gold.action === 'close_politely') {
       const anyWrite = mock.calls.some((c) => c.method === 'POST');
@@ -282,6 +286,9 @@ async function main() {
   console.log(`Pass (strict brief): ${totalPass}/${nonConflictTotal} non-conflict (${totalPass}/${samples.length} overall)`);
   console.log(`Failures:            ${totalFail}`);
   console.log(`Policy conflicts:    ${policyConflicts} (all STOP opt_out: brief forbids messages after STOP vs sample expecting 1 confirm)`);
+  if (policyConflictIds.length > 0) {
+    console.log(`Conflict IDs:        ${policyConflictIds.join(', ')}`);
+  }
   console.log(`LLM calls used:      ${totalLlmCalls} (deterministic default = ₹0.00 token cost; no LLM enabled)`);
   console.log(`Est. total cost:     ₹${totalCostInr.toFixed(2)} (avg ₹${(totalCostInr / samples.length).toFixed(2)}/case — MODELED ESTIMATE, NOT billed spend)`);
   console.log(`  Breakdown:         ${samples.length} cases × ₹0.15 infra = ₹${estInfraTotal.toFixed(2)} | ${totalOutboundMsgs} outbound msgs × ₹0.35 assumed WhatsApp = ₹${estMsgTotal.toFixed(2)} | LLM tokens = ₹${estLlmTotal.toFixed(2)}`);
@@ -313,6 +320,7 @@ async function main() {
         pass: totalPass,
         fail: totalFail,
         policy_conflicts: policyConflicts,
+        policy_conflict_ids: policyConflictIds,
         by_action: byAction,
         by_language: byLang,
         failures,

@@ -9,7 +9,6 @@ import {
   AlertTriangle,
   ArrowDownRight,
   Bell,
-  BookOpen,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -242,7 +241,7 @@ export default function DeliveryExceptionsPage() {
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
   const [pollPages, setPollPages] = useState(1);
-  const [showGuide, setShowGuide] = useState(false);
+  const [showDemoModal, setShowDemoModal] = useState(false);
   const [examplesLoading, setExamplesLoading] = useState(false);
   const [examplesError, setExamplesError] = useState<string | null>(null);
   const [examplesCount, setExamplesCount] = useState<number | null>(null);
@@ -331,17 +330,6 @@ export default function DeliveryExceptionsPage() {
     };
   }, [fetchAll]);
 
-  useEffect(() => {
-    try { setShowGuide(localStorage.getItem('dellos:guide-dismissed') !== '1'); }
-    catch { setShowGuide(true); }
-  }, []);
-
-  const dismissGuide = () => {
-    setShowGuide(false);
-    try { localStorage.setItem('dellos:guide-dismissed', '1'); } catch { /* Dismiss for this visit. */ }
-    document.getElementById('examples-action')?.focus({ preventScroll: true });
-  };
-
   const loadExamples = async () => {
     if (importingExamples.current || examplesCount !== null) return;
     importingExamples.current = true;
@@ -403,6 +391,7 @@ export default function DeliveryExceptionsPage() {
         setShowBrandModal(false);
         setShowCreateTestModal(false);
         setShowPollModal(false);
+        setShowDemoModal(false);
         setPollApiKey('');
         setShowToolsMenu(false);
       }
@@ -1127,18 +1116,16 @@ export default function DeliveryExceptionsPage() {
                 )}
               </div>
 
-              <button type="button" onClick={() => setShowCreateTestModal(true)} className="ops-secondary header-create">
+              <button type="button" onClick={() => setShowCreateTestModal(true)} className="ops-primary header-create">
                 <Plus className="size-4" aria-hidden="true" /> Create test case
               </button>
-              <button id="examples-action" type="button" className="ops-primary header-examples" aria-disabled={loading || examplesLoading}
-                aria-describedby={examplesError ? 'examples-error' : undefined}
+              <button id="examples-action" type="button" className="ops-secondary header-examples"
                 onClick={() => {
-                  if (loading || examplesLoading) return;
-                  if (examplesLoaded) openQueue({ view: 'all' });
-                  else void loadExamples();
+                  setExamplesError(null);
+                  setShowDemoModal(true);
                 }}>
-                {examplesLoading ? <RefreshCw className="size-4 motion-safe:animate-spin" aria-hidden="true" /> : <Layers3 className="size-4" aria-hidden="true" />}
-                {examplesLoading ? 'Loading practice cases…' : examplesLoaded ? 'Browse my cases' : examplesError ? 'Retry loading practice cases' : 'Load practice cases'}
+                <Layers3 className="size-4" aria-hidden="true" />
+                Explore Demo Cases
               </button>
             </div>
           </div>
@@ -1158,26 +1145,8 @@ export default function DeliveryExceptionsPage() {
         )}
 
         <main id="main-content" className="control-main">
-          {examplesLoading && <p role="status" className="ops-inline-note">Reading up to six records from an isolated mock TMS tenant. This may take a few seconds.</p>}
-          {examplesError && <p role="alert" id="examples-error" className="ops-inline-note ops-inline-error">{examplesError}</p>}
           {caseLinkUnavailable && <p role="status" className="ops-inline-note">This case link is unavailable in this sandbox session.</p>}
           <ShowcaseShelf />
-          {showGuide && (
-            <section className="judge-guide control-guide" aria-label="First-visit guide">
-              <details>
-                <summary><BookOpen aria-hidden="true" /><strong>Try the sandbox</strong><span>Open a practice case, reply in chat, and check the TMS result.</span><ChevronDown aria-hidden="true" /></summary>
-                <ol>
-                  <li>Create a test case or load practice cases, then open one from your queue.</li>
-                  <li>Use <strong>Customer chat</strong> to reply and confirm an action.</li>
-                  <li>Return to check the <strong>Activity timeline</strong> and TMS result.</li>
-                </ol>
-                <p>One practice case starts in human takeover. Choose a waiting case to try automation.</p>
-              </details>
-              <button type="button" className="ops-icon-button" onClick={dismissGuide} aria-label="Dismiss first-visit guide">
-                <X className="size-4" aria-hidden="true" />
-              </button>
-            </section>
-          )}
           {/* Disconnected / Load Error Banner */}
           {loadError && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
@@ -1280,7 +1249,7 @@ export default function DeliveryExceptionsPage() {
           <div className={wideWorkspace && allCases.length > 0 ? 'ops-workbench control-workbench' : 'min-w-0 control-workbench'}>
             <ExceptionQueue cases={allCases} filters={queueFilters} changeFilters={changeFilters}
               selectedId={selectedId} loading={loading} loadError={loadError} now={nowMs}
-              onOpen={openCase} onCreate={() => setShowCreateTestModal(true)} onLoadExamples={loadExamples}
+              onOpen={openCase} onCreate={() => setShowCreateTestModal(true)} onLoadExamples={() => { setExamplesError(null); setShowDemoModal(true); }}
               loadingExamples={examplesLoading} examplesFailed={Boolean(examplesError)} />
             {wideWorkspace && allCases.length > 0 && (caseWorkspace ?? (
               <section className="ops-surface case-workspace-placeholder" aria-labelledby="workspace-placeholder">
@@ -1341,6 +1310,78 @@ export default function DeliveryExceptionsPage() {
       )}
 
       {/* Fetch from TMS Modal */}
+      {showDemoModal && (
+        <Modal
+          title="Explore Demo Cases"
+          onClose={() => { if (!examplesLoading) setShowDemoModal(false); }}
+          closeDisabled={examplesLoading}
+        >
+          <div className="space-y-3 text-xs leading-relaxed text-slate-700">
+            <p>
+              Demo cases are <strong>isolated demonstrations</strong> loaded from a dedicated mock-TMS tenant scoped solely to this browser session. They are excluded from operational KPI metrics, cost totals, and automated reminder or handoff scheduler sweeps.
+            </p>
+            <p>
+              Loading imports up to {exampleLimit} open NDR records across issues, brands, and cities. Nothing is loaded automatically, and existing cases in your session are preserved.
+            </p>
+            {examplesLoading && (
+              <p role="status" className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-blue-900">
+                Loading up to {exampleLimit} isolated demo cases from the mock TMS… This may take a few seconds.
+              </p>
+            )}
+            {examplesError && (
+              <p role="alert" id="examples-error" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-900">
+                {examplesError}
+              </p>
+            )}
+            {examplesLoaded && !examplesLoading && !examplesError && (
+              <p role="status" className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-teal-900">
+                {allCases.filter((c) => c.sandbox_example).length} isolated demo case(s) are available in your queue. Open any case tagged <strong>Sandbox example</strong> to interact with it in customer chat.
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowDemoModal(false)}
+                disabled={examplesLoading}
+                className="ops-secondary"
+              >
+                Close
+              </button>
+              {examplesLoaded ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDemoModal(false);
+                    openQueue({ view: 'all' });
+                  }}
+                  className="ops-primary"
+                >
+                  View demo cases
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={loading || examplesLoading}
+                  onClick={() => void loadExamples()}
+                  className="ops-primary"
+                >
+                  {examplesLoading ? (
+                    <>
+                      <RefreshCw className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                      Loading demo cases…
+                    </>
+                  ) : examplesError ? (
+                    'Retry loading demo cases'
+                  ) : (
+                    'Load isolated demo cases'
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {showPollModal && (
         <Modal title="Fetch open NDRs from TMS" onClose={() => { setShowPollModal(false); setPollApiKey(''); setPollError(null); }} closeDisabled={busy}>
           <div className="space-y-3 text-xs">

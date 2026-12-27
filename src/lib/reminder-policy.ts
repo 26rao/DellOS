@@ -1,7 +1,7 @@
 import type { ConversationCase } from './types';
 
 type ReminderCase = Pick<ConversationCase, 'status' | 'opted_out' | 'human_takeover' | 'tms_action_confirmed'
-  | 'final_delivery_status' | 'messages' | 'reminder_sent' | 'reminder_due_at' | 'handoff_due_at'>;
+  | 'final_delivery_status' | 'messages' | 'reminder_sent' | 'reminder_due_at' | 'handoff_due_at' | 'sandbox_example'>;
 
 export type ReminderAction =
   | { action: 'sent_reminder' }
@@ -15,6 +15,7 @@ export function getReminderAction(c: ReminderCase, now: number): ReminderAction 
     return { action: 'skipped', reason: `terminal_status_${c.status}` };
   }
   if (c.human_takeover) return { action: 'skipped', reason: 'human_takeover' };
+  if (c.sandbox_example) return { action: 'skipped', reason: 'sandbox_example' };
   if (c.messages.some((m) => m.role === 'customer')) return { action: 'skipped', reason: 'customer_replied' };
 
   const dueAt = c.reminder_sent ? c.handoff_due_at : c.reminder_due_at;
@@ -32,6 +33,7 @@ const deadlineFormatter = new Intl.DateTimeFormat('en-IN', {
 export function describeReminder(action: ReminderAction, now: number): string {
   if (action.action === 'sent_reminder') return 'Ready to send the single reminder.';
   if (action.action === 'handed_to_ops') return 'One reminder sent. Ready to hand off to ops.';
+  if (action.reason === 'sandbox_example') return 'Isolated demo case. Automated reminders and handoffs are disabled.';
   if (action.reason === 'terminal_status_HANDED_TO_OPS') return 'This case was handed to ops.';
   if (action.reason.startsWith('terminal_status_')) return 'This case is closed. Reminders have ended.';
   if (action.reason === 'opted_out') return 'Customer opted out. Reminders are blocked.';

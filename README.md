@@ -1,89 +1,262 @@
 # DellOS | NDR Rescue
 
-A multilingual delivery-exception console and simulated customer web chat for the India AI Open Dellivery FDE build. The app writes customer-confirmed outcomes to the competition mock TMS. The queue distinguishes a confirmed TMS action from a delivered shipment.
+Multilingual delivery-exception recovery workspace and simulated customer web chat built for the India AI Open Dellivery FDE challenge. DellOS contacts customers after failed cash-on-delivery attempts, validates structured outcomes in English, Hinglish, Hindi, and Tamil, safely writes confirmed actions back to the competition mock TMS, and gives operations staff visibility, audit timelines, and human takeover.
 
-## Local setup and judge access
+![Next.js 15](https://img.shields.io/badge/Next.js-15-0f172a?logo=nextdotjs)
+![TypeScript 5.8](https://img.shields.io/badge/TypeScript-5.8-1d4ed8?logo=typescript&logoColor=white)
+![Node 24](https://img.shields.io/badge/Node-24+-0f766e?logo=nodedotjs&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-65%2F65%20passing-0f766e)
+![Eval](https://img.shields.io/badge/pilot%20eval-285%20pass%20%7C%2015%20STOP%20conflicts-1e40af)
 
-Use Node 24 and npm. Install dependencies with `npm ci`, copy `.env.example` to `.env.local`, then run `npm run dev`. Leave the TMS key unset to try the normal public demo flow.
+**Links:** [Live Demo](https://dellos-ndr-rescue.vercel.app/) · [Repository](https://github.com/26rao/DellOS) · [Architecture](ARCHITECTURE.md) · [Discovery Note](docs/discovery.md) · [API Contracts](docs/api-contracts.md) · [Deployment Guide](docs/deployment.md)
 
-1. Open the [Operations Console](http://localhost:3000/). **Shared showcase** immediately offers three read-only recordings from disposable organizer mock-TMS cases. Each includes the sanitized conversation, activity timeline, and an independently read-back TMS result. The snapshots show a booked slot, pending prepaid mode, and confirmed return request. These records are independent of your browser session.
-2. Select **Create test case** or **Load practice cases** to try the interactive workflow. The practice loader imports up to six open records and starts one in local human takeover when multiple cases are available. Open a waiting case from **Active**, then use **Customer chat** in the same browser to reply and confirm an action. Retrying the practice import deduplicates saved cases. Private case links resolve only in the owning browser session.
-3. Return to the case to see **Timeline**, the latest TMS result and the final-delivery field. Use **History** for closed conversations, and **All** to see both. On wide screens the queue stays visible beside the workspace.
-4. Start a private browser session to see a separate queue and brand settings. The ownership cookie lasts 24 hours from creation, and clearing it or switching browser profiles also removes access to the original queue. The app does not delete the case rows when their cookie expires. Shared Redis case rows and indexes have no application-set TTL, while Redis sandbox credentials have a 24-hour TTL from their last store. Local SQLite retains rows and keys in its file without application-set expiry. The memory fallback is process-local. Provider retention applies separately. The shared showcase is bundled with the release and remains visible without an originating session or live tenant key.
+![DellOS Operations Console](docs/screenshots/dashboard.png)
 
-For a specific issue or language use **Create test case**. The mock create endpoint accepts reason, language and customer name. It assigns Wakefit and the shipment city. The form retains the same request ID across retries and offers **Check previous attempt** if shipment creation has an uncertain outcome. For an existing tenant, use **Sandbox tools → Poll TMS**.
+---
 
-The pilot's `ndr_events.jsonl` describes the 2,000 records seeded into each newly provisioned mock-TMS tenant. DellOS reads that API feed. The checked-in `eval/data/sample_conversations.jsonl` is read by the offline evaluator only. The practice import adds open cases. The showcase is a separate static projection of verified, synthetic interactions with the organizer's mock TMS. Final delivery and real payment receipt evidence are unavailable, and chat is a web simulation.
+## Problem and Users
 
-Customer chat keeps the transcript and composer tied to the selected case, including when a previous request is still in flight. The chat opens at the latest message and uses the same status colors and labels as the operations console. The owning session can see retained message text with PII redacted. Historical messages without an original are labeled unavailable. The case queue shows summaries.
+Roughly 18% of COD shipments fail on the first delivery attempt. Dellivery's 40-person NDR desk in Gurugram manually calls customers from spreadsheets, reaching ~35% before returns begin. Each return-to-origin (RTO) costs the brand ₹150–₹200 in freight.
 
-The case panel labels the courier's reported issue and any recorded customer dispute. It shows customer confirmation and resolution source when the activity supports them. **Shipment details** shows case age and the time from the reported failed attempt to the first simulated message, measured against the 30-minute pilot target. The target is unavailable when the attempt timestamp is missing or unreliable. Simulated outreach measures a sandbox event.
+| User | Primary need |
+|---|---|
+| **Customer** | Reply in English, Hinglish, Hindi (Devanagari), or Tamil (script) to pick a new slot, fix an address, switch to prepaid, cancel/RTO, or opt out. |
+| **NDR Ops Desk** | Triage actionable exceptions, inspect customer requests and TMS outcomes, and pause automation via human takeover. |
+| **Ops Lead** | Track simulated outreach, confirmed TMS actions, resolution time, and honest rescue/RTO metrics when final delivery data exists. |
+| **Platform & Compliance** | Handle flaky TMS writes safely, prevent double bookings, protect PII, block unauthorized promises, and enforce silent `STOP`. |
 
-A confirmed prepaid write records the payment mode. Sandbox links are labeled simulated. Payment follow-up checks the TMS mode, and receipt verification stays unavailable under the mock contract. A confirmed address correction closes the form. Customers confirm a reattempt separately if they want one.
+## Key Capabilities
 
-**Fetch from TMS** takes a disposable mock-TMS tenant key. It reports rejected credentials, quota waits, incomplete pages and retryable import failures. Import up to five pages from the same sandbox key. Retrying deduplicates records already imported in that session.
+- **Multilingual deterministic agent** for all 5 NDR reason codes (`CUSTOMER_NOT_REACHABLE`, `FUTURE_DELIVERY_REQUESTED`, `ADDRESS_ISSUE`, `COD_NOT_READY`, `CUSTOMER_REFUSED`) in English, Hinglish, Hindi, and Tamil.
+- **Hard rule validation in server code**: IST date window (today through +3 days, excluding Sundays), slots (`morning`/`afternoon`/`evening`), 6-digit pincode format + live TMS serviceability lookup, brand tone/action/language allowlists, and explicit confirmation before writes.
+- **Reliable mock-TMS integration**: pagination with cursor checkpointing, retries with exponential backoff, `Retry-After` handling, shared atomic Redis Lua 30 req/min/key limiter (fail-closed `503` in production), `ndr_id` deduplication, idempotent writes, lost-response reconciliation, and shipment read-back verification.
+- **Safety and privacy controls**: PII masking in logs and API projections, AES-256-GCM encrypted private address review (`ADDRESS_DATA_KEY`), forbidden-promise guard (including operator replies), human takeover pause, and strict zero-message `STOP` precedence.
+- **Dual example systems**: read-only **Shared showcase** snapshots (`/showcase/[slug]`) plus opt-in **Explore Demo Cases** modal loading isolated `sandbox_example: true` mock-TMS cases excluded from KPIs and automated reminder/handoff sweeps.
+- **Exact automated evaluator hooks** preserved without login cookies when `ENABLE_EVAL_HOOKS=true`.
 
-Reattempt dates use Indian Standard Time and the client window of today through three days ahead, excluding Sundays. The agent accepts ISO dates, day-first dates such as `28-12-26` or `28/12/2026`, an ordinal that uniquely identifies a date in the window, and common relative phrases. Unclear choices need clarification. Clock times can suggest a broad slot and never guarantee a precise arrival time.
+## Product Screenshots
 
-**Send reminder** is available only when the first follow-up is due and the customer has yet to reply. After one reminder, the next eligible action is ops handoff at its due time. The case workspace shows the time remaining and the deadline in IST, or the reason follow-up is blocked. At the deadline, the eligible action becomes available. Replies, STOP, takeover and closed cases end or suspend this automation. The deployed default is 20 minutes before the reminder and 20 more before handoff. The brief specifies one reminder and then handoff.
+| Explore Demo Cases (opt-in modal) | Mobile Operations Console (390×844) |
+|---|---|
+| ![Explore Demo Cases modal](docs/screenshots/explore-demo-modal.png) | ![Mobile operations console](docs/screenshots/dashboard-mobile.png) |
 
-The dashboard pairs the session-wide recovery chart with an **Operations brief**. Each bar filters the queue, and the counts include Active and History. Stages can overlap. The brief separates cases that need desk attention from proposals waiting for customer confirmation and links directly to those case records. The header search works with the queue filters before pagination. **Delivery issues** and **Cases by city** also open filtered views. The mock provides no tracking coordinates. Case timestamps display in IST and amounts in INR. Customer and operator drafts stay in memory while switching cases on the same page.
+| Verified Showcase Recording & Timeline | Simulated Customer Web Chat |
+|---|---|
+| ![Showcase reattempt recording](docs/screenshots/showcase-reattempt.png) | ![Simulated customer web chat](docs/screenshots/customer-chat.png) |
 
-The [public demo](https://dellos-ndr-rescue.vercel.app/) is intended for judge access without login. The `/api/health` endpoint reports session scoping, Redis reachability, and whether address protection and scheduler intake are configured. Verify workflow outcomes separately with disposable cases.
+*All screenshots above were captured directly from the local production build of this checkout (`0` runtime exceptions). Customer chat is a labeled web simulation; payment links are simulated.*
 
-The customer channel is a web simulation. Use sandbox data exclusively. The protected scheduler tenant and evaluator conversations are outside the browser queue. See the [discovery note](docs/discovery.md), [architecture](ARCHITECTURE.md) and [verification matrix](docs/PROGRESS.md).
+## End-to-End NDR Recovery Workflow
 
-## Evaluator HTTP contract
+1. **Ingest** open NDRs from the mock TMS via authenticated cron polling (`/api/cron/poll`, refreshing page 1 while advancing a backfill cursor) and authenticated webhooks (`/api/tms/webhook`), deduplicated by `ndr_id`.
+2. **Engage** in the customer's language with a reason-specific opening message (respecting brand tone and language allowlist).
+3. **Collect & validate** structured changes (slot/date, house/flat + landmark + serviceable pincode, prepaid mode switch, or RTO refusal). Clarify ambiguity and route courier-reason disputes neutrally to ops.
+4. **Confirm & write back** synchronously under a tenant/shipment lease with `Idempotency-Key`, reconciling dropped write responses via `GET /v1/shipments/{awb}` before retrying or escalating as `ACTION_UNCERTAIN`.
+5. **Follow up safely**: on silence, send **one** reminder (default 20 min) and then hand off to ops (default 20 min later). Replies, takeover, closed states, and `sandbox_example` flags cancel/exclude automation. `STOP` persists a local block first, cancels timers, attempts TMS opt-out, and sends **zero** outbound messages.
 
-Set `ENABLE_EVAL_HOOKS=true` for judges. The application default is disabled and either route returns 403 when disabled. The two enabled hooks require no browser cookie or operator login.
+## Architecture Overview
 
-| Method and route | Request JSON | Success JSON |
-|---|---|---|
-| `POST /api/eval/conversations` | `{"awb":"…","tms_api_key":"…"}` | `{"conversation_id":"…","messages":[{"text":"…"}]}` |
-| `POST /api/eval/conversations/{id}/messages` | `{"text":"…"}` | `{"messages":[{"text":"…"}]}` |
+See [ARCHITECTURE.md](ARCHITECTURE.md) for all 7 Mermaid diagrams (system context, component architecture, write-back sequence, lost-response reconciliation, ER diagram, scheduler/STOP lifecycle, and deployment topology), plus [Engineering Decisions](docs/engineering-decisions.md).
 
-The second hook awaits the applicable mock-TMS write and any synchronous read-back before replying. When the write cannot be verified within the request budget, the case goes to ops and the response does not claim success. STOP returns `{"messages":[]}`. The standalone tool-name contract was unavailable during this audit. These HTTP methods, paths, fields and the existing TMS action methods were retained.
+## Engineering Highlights & Trade-Offs
 
-## Private address correction
+- **Deterministic rules instead of runtime LLM**: zero hallucinations, zero third-party PII leakage, ₹0.00 token cost, reproducible evaluation. Trade-off: ambiguous/novel phrasing escalates neutrally to ops instead of guessing.
+- **Strict silent `STOP` precedence**: obeys the stricter client brief ("must not be messaged again"), returning `messages: []` even though 15 supplied gold fixtures expect a one-time confirmation.
+- **Honest metrics**: TMS-confirmed actions (`REATTEMPT_SCHEDULED`, `PREPAID_PENDING`, `RTO_CONFIRMED`) are never counted as delivered shipments. Without final POD data from the sandbox, rescue rate and cost per rescued shipment display as **Unavailable**.
+- **Cross-instance consistency**: Upstash Redis Lua scripts enforce atomic 30 req/min/key rate limits and compare-and-delete leases; local development uses Node 24's built-in `node:sqlite`.
 
-Set `ADDRESS_DATA_KEY` in the server environment before using address correction. Use a dedicated 32-byte random value in standard base64, including its final `=`. Keep it in the hosting secret configuration and in your password manager. Use the same key across instances of an environment. For local use, set it in your ignored `.env.local`. In Vercel, add it under **Project Settings → Environment Variables** for **Production**, then deploy with that configuration. Check `/api/health` for `address_protection_configured: true`.
+## Technology Stack
 
-Use **Update address** or enter a correction in the simulated customer chat, then open **Review address**. The review shows the proposed street, landmark, city and pincode only in the owning sandbox session. Confirm the displayed proposal or edit it and review again. The server checks serviceability again before the write. Use synthetic address details.
+| Layer | Technology |
+|---|---|
+| Framework & UI | Next.js 15 (App Router), React 19, TypeScript 5.8, Tailwind CSS v4, Lucide Icons |
+| Persistence & Locks | Upstash Redis REST (production, atomic Lua), Node 24 `node:sqlite` (local), in-memory store (tests) |
+| Cryptography & Auth | Node `crypto` (AES-256-GCM address envelope, SHA-256 session hashing, `timingSafeEqual`) |
+| Scheduling | Upstash QStash (UTC HTTP schedules with `Bearer CRON_SECRET`) |
+| Hosting | Vercel (Node runtime) |
+| Testing | Node built-in test runner (`node --import tsx --test`), custom 300-case eval harness |
 
-New and subsequently saved cases use Node's AES-256-GCM when the key is configured. Existing plaintext rows migrate on their next successful case save. No bulk migration is run. Historical snapshots or backups may still contain data written by earlier releases. Protect them under your data retention policy. Keep a secure copy of the key. If data becomes unreadable, restore the matching key before retrying. Changing the key directly does not re-encrypt existing records. Coordinate a separate migration before rotating it.
+## Evaluation Methodology & Results
 
-With the key absent, malformed or unable to open the case, the server blocks address review and address writes. Other workflows and STOP remain available. New cases created before key setup retain their city while the existing address stays in the mock TMS. The evaluator's existing conversation-ID contract still returns its address confirmation in the `messages` array for the evaluator caller. It requires the key for address cases and does not grant access to browser reviews.
+`npm run eval` executes the exact checked-in pilot dataset (`eval/data/sample_conversations.jsonl`, SHA-256 `1680220df6d1a07415b27e99210f1864b486cbdde5d7f74f1b73819d89527a5e`, byte-for-byte match with pilot pack v1.1) through the **real orchestrator and `TmsClient`** behind a mocked TMS fetch boundary. `eval/stop-policy.ts` checks every assistant turn from `stopIndex` onward (not just the final turn).
 
-Customer transcripts show safe acknowledgments or summaries of recorded requests. Unclassified customer free text is not retained for new replies while private storage is unavailable. The address envelope does not cover raw customer phones used by the existing STOP matching logic, customer names, city, or server-side sandbox TMS credentials. SQLite also retains sandbox credentials until the disposable database is removed. Free-form operator replies use address and PII heuristics, so keep this environment synthetic. The mock TMS retains addresses submitted to its write endpoint.
-
-If a deploy needs to be rolled back, use an encryption-aware revision with the same key. A pre-encryption build cannot safely interpret sealed proposals. Keep the encrypted records and matching key together in backups. The next successful case save after key recovery can resume legacy migration.
-
-## Checks and costs
-
-Run `npm run typecheck`, `npm test`, `npm run eval` and `npm run build`. The 300-case harness uses the supplied pilot conversations and the real orchestrator behind a mocked TMS fetch boundary.
-
-In the earlier release audit, separate production server processes verified one TMS booking under concurrent confirmation, and fresh mock-TMS records verified all five write-back flows. See the [latest verification and earlier audit](docs/PROGRESS.md).
-
-| Supplied conversations | Result |
+| Metric | Result |
 |---|---:|
-| Passed | 285 of 300 |
-| Failed | 0 |
-| STOP-policy conflicts | 15 |
+| Total supplied conversations | 300 |
+| Pass (strict brief) | **285 / 285** non-conflict (285 / 300 overall) |
+| Ordinary failures | **0** |
+| STOP-policy conflicts | **15** (brief requires silence; fixtures expect 1 confirmation) |
+| Runtime LLM calls | **0** (₹0.00 token spend) |
+| Modeled total cost *(estimate, not billed)* | **₹319.40** (₹1.06/case: `300 × ₹0.15` infra + `784 × ₹0.35` assumed WhatsApp msgs) |
 
-The brief requires silence after STOP. The 15 conflicts expect a one-time acknowledgement. The app uses deterministic rules for English, Hinglish, Hindi and Tamil. The run made zero LLM calls for ₹0 token cost. The modeled ₹319.40 total (₹1.06/case) uses ₹45.00 of assumed infrastructure and ₹274.40 for 784 hypothetical messages at ₹0.35 each. There is no billed WhatsApp or LLM spend in this measurement. Rescue rate and cost per delivered shipment require final delivery data.
+| Locale | Pass | Fail | STOP conflict |
+|---|---:|---:|---:|
+| English (`en`) | 87 | 0 | 7 |
+| Hinglish (`hinglish`) | 85 | 0 | 3 |
+| Hindi (`hi`) | 67 | 0 | 2 |
+| Tamil (`ta`) | 46 | 0 | 3 |
 
-## Manual hosting and automation after review
+Conflicting fixture IDs (all policy disagreements, zero code defects; local opt-out, single TMS opt-out POST, and cleared timers verified): `CONV008`, `CONV012`, `CONV027`, `CONV031`, `CONV081`, `CONV088`, `CONV125`, `CONV182`, `CONV185`, `CONV218`, `CONV225`, `CONV242`, `CONV245`, `CONV252`, `CONV296`.
 
-1. Provision a dedicated mock-TMS tenant by sending `POST /v1/sandbox/tenants` to the [competition mock TMS](https://d2fx6o52qv8n2b.cloudfront.net/) with JSON `{"name":"dellos-scheduler"}`. Transfer its returned `api_key` directly to **Project Settings → Environment Variables → Production** as `TMS_API_KEY`. The browser demo creates separate tenants.
-2. Use Node 24 with `ENABLE_EVAL_HOOKS=true`. Configure `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REQUIRE_SHARED_REDIS=true` and separate values for `CRON_SECRET` and `WEBHOOK_SECRET`. Apply the environment settings to the approved release and keep the judge site and evaluator routes publicly reachable.
-3. In QStash, create two schedules in UTC. Send `POST` with JSON `{}` and `Content-Type: application/json` to `/api/cron/poll` at `*/5 * * * *` and `/api/cron/reminders` at `2,12,22,32,42,52 * * * *`. The two-minute offset separates the normal start times. Use one retry and a 60-second delivery timeout after verifying that the deployed function can run that long. Forward `Authorization: Bearer <CRON_SECRET>` on both requests. For the schedule API use `Upstash-Cron`, `Upstash-Method: POST`, `Upstash-Retries: 1`, `Upstash-Timeout: 60s`, `Upstash-Forward-Authorization: Bearer <CRON_SECRET>` and `Upstash-Redact-Fields: header[Authorization]`. The schedule API's own bearer credential is the QStash token. [QStash schedule fields](https://upstash.com/docs/qstash/api-reference/schedules/create-a-schedule) · [Vercel function duration](https://vercel.com/docs/functions/configuring-functions/duration)
-4. This cadence schedules 432 deliveries/day, or up to 864 attempts with one retry each. QStash Free allows 1,000/day across the account. Check other traffic before enabling the schedules and use ten-minute polling if more headroom is needed. Vercel Hobby native cron only runs daily. The app cron routes accept GET and POST. The webhook accepts POST with `x-webhook-secret`, and polling continues when webhook delivery is unavailable. [QStash pricing](https://upstash.com/pricing/qstash) · [Vercel cron limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
-5. Verify `/api/health` reports reachable Redis, evaluator hooks enabled and a configured polling key. In QStash Events, confirm 2xx **and** actual work in response bodies. Polling should report `fetched`, `created`, `deduplicated`, `page` and `next_page`. A skipped run gives no intake evidence. With three disposable cases, observe one reminder and handoff, cancellation on reply, and silence after STOP. Defaults are 20 minutes to the reminder and 20 more to handoff. Eligible work runs at the next sweep or later if the batch is full. Public health reports configuration and Redis reachability. Confirm scheduled cursor movement and reminder outcomes with the response bodies and case timelines.
+## Testing & Reliability Evidence
 
-Each poll reads at most three pages of up to 50 cases. Upstream requests, including retries, share the 30 requests/minute/key limit and a 30-second TMS request budget. Storage writes take additional time. The worker checkpoints only completed pages and holds the lease until all started imports settle. Later polls refresh page one and use the remaining two pages for backfill. A local simulation imported a stable 2,000-case backlog in 20 polls, using 59 feed requests and storing 2,000 distinct cases. That is about 100 minutes at five-minute intervals or 200 minutes at ten-minute intervals, including up to one interval before the first run. These are intake estimates. Offset movement, retries, database latency and competition for the key can increase elapsed time. Monitor age at intake and the 30-minute outreach target.
+See [docs/testing.md](docs/testing.md) for full details.
 
-Reminder sweeps process up to 100 due cases per run. A burst can exceed that capacity, especially when each case needs both a reminder and handoff. Watch the returned counts and elapsed time. Browser sessions can observe their own test cases while scheduled intake stays private.
+- **Local automated suite (`npm test`):** **65 / 65 passed**, `0` failed, `0` skipped (`tests/integration.test.ts` + `tests/concurrency.test.ts`). No Python or Vitest suites exist in this repo.
+- **Typecheck (`npm run typecheck`) & production build (`npm run build`):** exited `0`.
+- **Live mock-TMS 2,000-record pagination test (disposable tenant):** fetched all **2,000** open NDR records across **40 pages × 50**, **2,000 unique `ndr_id` and `awb`**, **0 duplicates**, `next_page: null`, automatic retry recovery on real HTTP `500`s (pages 19 and 20), and 30 req/min rate-limit wait enforced (**61.5s**).
+- **Discovery note A4 print check:** [docs/discovery.md](docs/discovery.md) rendered to **2 A4 pages** via headless Chrome.
+- **Hosted `/api/health` (read-only check):** `ok: true`, `storage_backend: "upstash-redis"`, `storage_reachable: true`, `redis_rate_limiter: "upstash-redis"`, `eval_hooks_enabled: true`, `address_protection_configured: true`, `tms_poll_configured: true`, `cron_secret_configured: true`, `webhook_secret_configured: true`, `llm_fallback_configured: false`.
 
-## AI usage
+*Distinction:* local checks, disposable mock-TMS pagination, and the read-only hosted `/api/health` check are verified above. Live hosted end-to-end QStash schedule deliveries and post-release public UI checks depend on the latest deployment (see [docs/PROGRESS.md](docs/PROGRESS.md)).
 
-The client brief specifies the workflows and safety constraints and leaves the engine implementation open. DellOS uses deterministic intent and entity rules for supported English, Hinglish, Hindi and Tamil phrases. It clarifies or hands off ambiguous requests. It has no third-party LLM runtime path. The earlier implementation report credits Antigravity/Gemini for engineering assistance. Codex audited the checkout and ran the documented checks.
+## Installation & Local Setup
+
+```bash
+npm ci
+cp .env.example .env.local
+# Leave UPSTASH_* empty to use local SQLite (./data/dellos.db).
+# Generate ADDRESS_DATA_KEY for address correction:
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+npm run dev
+```
+
+Useful scripts:
+
+```bash
+npm test          # 65 integration + cross-process concurrency tests
+npm run eval      # 300-conversation pilot harness
+npm run typecheck # tsc --noEmit
+npm run build     # Next.js production build
+```
+
+## Environment Configuration
+
+See [`.env.example`](.env.example) and [docs/deployment.md](docs/deployment.md). Key variables:
+
+- **TMS & encryption:** `TMS_BASE_URL`, `TMS_API_KEY` (scheduler tenant), `ADDRESS_DATA_KEY` (32-byte base64 AES-256-GCM key).
+- **Evaluator:** `ENABLE_EVAL_HOOKS` (`true` for automated grading).
+- **Persistence:** `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REQUIRE_SHARED_REDIS` (auto-`true` on Vercel), `LOCAL_DB_PATH`.
+- **Machine secrets:** `CRON_SECRET`, `WEBHOOK_SECRET`.
+- **Policy & modeled costs:** `REMINDER_DELAY_MINUTES` (`20`), `OPS_HANDOFF_DELAY_MINUTES` (`20`), `EST_WHATSAPP_MSG_COST_INR` (`0.35`), `EST_INFRA_PER_CASE_INR` (`0.15`).
+
+## Demo Access Instructions
+
+No login or operator token is required for judging:
+
+1. Open `/` (or the live URL). The dashboard loads cleanly with **zero** auto-loaded practice cases.
+2. **Shared showcase** displays 3 read-only snapshots captured from disposable mock-TMS tenants (`Delivery slot booked`, `Prepaid request recorded`, `Return to origin confirmed`).
+3. Click **Explore Demo Cases** in the header to open the opt-in modal, then click **Load isolated demo cases** to import up to 6 diverse open NDRs into an isolated tenant scoped to your browser session. These records are tagged `Sandbox example` and **excluded** from operational KPI metrics, cost totals, and automated reminder/handoff sweeps.
+4. Click **Create test case** to provision a single isolated shipment for a specific reason/language, then open **Customer chat** (`/chat`) to simulate customer replies and confirmations.
+5. Open an incognito window to verify independent session isolation (foreign case IDs return `404`).
+
+## Exact Evaluator API Documentation
+
+Gated by `ENABLE_EVAL_HOOKS=true` (returns `403` when disabled). No browser cookie required. See [docs/api-contracts.md](docs/api-contracts.md).
+
+```http
+POST /api/eval/conversations
+Content-Type: application/json
+
+{ "awb": "DLV12345678", "tms_api_key": "<tenant-api-key>" }
+```
+
+```json
+{
+  "conversation_id": "conv_...",
+  "messages": [{ "text": "..." }]
+}
+```
+
+```http
+POST /api/eval/conversations/{id}/messages
+Content-Type: application/json
+
+{ "text": "Yes, correct" }
+```
+
+```json
+{
+  "messages": [{ "text": "..." }]
+}
+```
+
+The second endpoint waits synchronously for validation, TMS write-back, and lost-response reconciliation before replying. On `STOP`, it returns `{ "messages": [] }`.
+
+## Repository Structure
+
+```text
+src/
+  app/
+    page.tsx                          # Operations console
+    chat/page.tsx                     # Simulated WhatsApp-style customer chat
+    showcase/[slug]/page.tsx          # Static read-only showcase pages
+    api/                              # Evaluator, cases, metrics, brands, TMS, cron, health routes
+  components/                         # RecoveryHero, OperationsBrief, ExceptionQueue, ShowcaseShelf, address review
+  lib/                                # orchestrator, agent, safety, address-protection, tms-client, store, metrics, policies
+eval/
+  run-eval.ts                         # 300-case harness
+  stop-policy.ts                      # Strict post-STOP turn scorer
+  data/sample_conversations.jsonl     # Unmodified pilot pack v1.1 gold conversations
+tests/
+  integration.test.ts                 # Functional, isolation, STOP, contract, and reliability tests
+  concurrency.test.ts                 # Cross-process locking & legacy SQLite tests
+scripts/
+  capture-showcase.ts                 # Offline capture script for static showcase projections
+docs/
+  discovery.md                        # M1 discovery note (2 A4 pages)
+  security.md                         # Security & privacy posture
+  deployment.md                       # Vercel + Upstash QStash runbook
+  api-contracts.md                    # Exact evaluator & app API specs
+  engineering-decisions.md            # Key ADRs
+  testing.md                          # Test commands & evidence
+  PROGRESS.md                         # Chronological audit & verification log
+  screenshots/                        # Actual UI screenshots
+ARCHITECTURE.md                       # Full architecture & 7 Mermaid diagrams
+CHANGELOG.md / CONTRIBUTING.md / .env.example
+```
+
+## Security & Privacy
+
+See [docs/security.md](docs/security.md). Highlights: timing-safe `CRON_SECRET`/`WEBHOOK_SECRET`, HttpOnly session cookies, per-IP and global public write limits, PII masking in logs and API projections, AES-256-GCM envelope for private address review, zero third-party LLM inference, strict silent `STOP`, and clean working-tree + full-history secret scans.
+
+## Feature Implementation Status
+
+| Feature | Status | Notes |
+|---|---|---|
+| Discovery note (M1) | Implemented & verified | 2 A4 pages printed via headless Chrome |
+| TMS integration & reliability (M2) | Implemented & verified | All 2,000 NDRs verified live against mock TMS |
+| Multilingual agent (M3) | Implemented & verified | Deterministic EN/Hinglish/HI/TA; no LLM runtime |
+| Write-back & timeline (M4) | Implemented & verified | Reattempt, address, prepaid, RTO, opt-out |
+| Ops console & takeover (M5) | Implemented & verified | Responsive desktop/mobile, honest metrics |
+| Safety, PII & STOP (M6) | Implemented & verified | Strict zero-message `STOP`, encrypted address review |
+| 300-case eval harness (G1) | Implemented & verified | 285 pass, 0 fail, 15 documented STOP conflicts |
+| Per-brand config (G2) | Implemented & verified | Tone, allowed actions, languages |
+| Pincode serviceability & HI/TA script (Bonus) | Implemented & verified | Verified via unit/integration/eval suites |
+| Outbound voice calling (Bonus) | **Not implemented** | No telephony integration |
+| Real WhatsApp / payment receipts / final POD | **Simulated / unavailable** | Clearly labeled throughout UI and APIs |
+
+## Known Limitations
+
+- Customer chat and prepaid payment links are simulated; final proof-of-delivery (POD) status and real billed spend are unavailable in the mock TMS.
+- Outbound voice calling is not implemented.
+- Runtime uses deterministic rules (no third-party LLM fallback); unusual phrasing escalates to ops.
+- Practice examples (`sandbox_example: true`) are interactive inside their owning session only and excluded from KPIs and automated sweeps.
+- Scheduled polling processes 3 pages × 50 per run; reminder sweeps process up to 100 due cases per run.
+- Repo visibility is `public`, created `2026-12-21T14:22:33Z` (`19:52:33 IST`, after brief unlock).
+
+## AI Usage & Transparency
+
+DellOS uses **zero runtime LLM calls** in production or evaluation — all conversation logic is deterministic TypeScript rules. Engineering assistance during the hackathon used AI coding tools (Antigravity/Gemini and Codex) for implementation, review, test authoring, and documentation, with all requirements, safety rules, and verification commands run and audited against the actual codebase. Keep authorship statements truthful in competition submissions.
+
+## Future Scope
+
+- Real WhatsApp Business API adapter behind the existing channel boundary.
+- Final POD / delivery webhook join for live rescue rate and actual billed cost per rescued shipment.
+- Verified payment-gateway webhook to advance `PREPAID_PENDING` to `PREPAID`.
+- Optional PII-redacted LLM fallback for unseen phrasing strictly behind the existing deterministic validators.
+- Postgres + async worker queue for 100k+ concurrent shipments.
+
+## License
+
+No license file is currently present in this repository. All rights reserved by the repository owner unless a license is added.

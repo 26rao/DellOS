@@ -9,8 +9,10 @@ function median(values: number[]): number | null {
   return Number(val.toFixed(1));
 }
 
-export function computeMetrics(cases: ConversationCase[]): OpsMetrics {
+export function computeMetrics(allCases: ConversationCase[]): OpsMetrics {
   const cfg = getAppConfig();
+  // Isolated practice examples (sandbox_example: true) never contribute to operational KPIs or cost totals.
+  const cases = allCases.filter((c) => !c.sandbox_example);
   const total = cases.length;
 
   const contacted = cases.filter((c) => c.messages.some((m) => m.role === 'agent' || m.role === 'operator')).length;

@@ -26,7 +26,7 @@ export function RecoveryFlowHero({
       {loading || unavailable || total === 0 ? (
         <div className="recovery-empty" role={loading ? 'status' : undefined}>
           <Activity aria-hidden="true" />
-          <p>{loading ? 'Loading recovery activity…' : unavailable ? 'Recovery activity is unavailable. Retry loading cases.' : 'Create a test case or load practice cases to see activity in your session.'}</p>
+          <p>{loading ? 'Loading recovery activity…' : unavailable ? 'Recovery activity is unavailable. Retry loading cases.' : 'Create a test case or select Explore Demo Cases to see activity in your session.'}</p>
         </div>
       ) : (
         <div className="recovery-chart">
