@@ -6,6 +6,14 @@ export function needsCaseAttention(c: Pick<ConversationCase, 'status' | 'opted_o
   return !c.opted_out && !c.final_delivery_status && (attentionStatuses.has(c.status) || c.human_takeover || c.last_write_outcome?.status === 'uncertain');
 }
 
+export function summarizeOperations<T extends Pick<ConversationCase, 'status' | 'opted_out' | 'final_delivery_status' | 'human_takeover' | 'last_write_outcome' | 'pending_action'>>(cases: readonly T[]) {
+  return {
+    attention: cases.filter(needsCaseAttention),
+    confirmations: cases.filter((c) => c.status === 'AWAITING_CONFIRMATION' && c.pending_action
+      && !c.opted_out && !c.final_delivery_status && !needsCaseAttention(c)),
+  };
+}
+
 export function actionRequest(action: unknown, date?: unknown, slot?: unknown): string | null {
   switch (action) {
     case 'reattempt':

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, CircleAlert, ClipboardList, Inbox, Layers3, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CircleAlert, ClipboardList, Inbox, Layers3, SlidersHorizontal, X } from 'lucide-react';
 import type { ConversationCase } from '@/lib/types';
 import { awaitingFirstOutreach, getCaseCities, getCaseQueue, isCaseHistory, isCaseWaiting, needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
 import { RECOVERY_STAGES } from '@/lib/stages';
@@ -68,6 +68,7 @@ export function ExceptionQueue({
   const switchView = (view: QueueFilters['view']) => changeFilters({ view, stage: null });
   const stageLabel = RECOVERY_STAGES.find((stage) => stage.key === filters.stage)?.label;
   const chips: Array<{ label: string; value: string; clear: Partial<QueueFilters> }> = [
+    { label: 'Search', value: filters.query.trim(), clear: { query: '' } },
     { label: 'City', value: cities.find((city) => city.key === filters.city)?.label ?? '', clear: { city: '' } },
     { label: 'Issue', value: REASON_LABELS[filters.issue] ?? filters.issue, clear: { issue: '' } },
     { label: 'Language', value: LANG_LABELS[filters.language] ?? filters.language, clear: { language: '' } },
@@ -78,7 +79,7 @@ export function ExceptionQueue({
 
   return (
     <section aria-labelledby="queue-title" className="ops-surface case-queue min-w-0">
-      <div className="flex flex-wrap items-start justify-between gap-3 px-4 pb-3 pt-4 sm:px-5">
+      <div className="queue-heading flex flex-wrap items-start justify-between gap-3 px-4 pb-3 pt-4 sm:px-5">
         <div>
           <h2 id="queue-title" tabIndex={-1} className="flex items-center gap-2 text-base font-semibold tracking-tight text-slate-950">
             <ClipboardList className="size-4 text-blue-700" aria-hidden="true" /> Case queue
@@ -101,14 +102,18 @@ export function ExceptionQueue({
       </div>
 
       {(cases.length > 0 || loading || hasFilters) && (
-        <div className="space-y-2.5 border-y border-slate-200 bg-slate-50/75 px-4 py-3 sm:px-5">
+        <div className="queue-controls space-y-2 border-y border-slate-200 px-4 py-3 sm:px-5">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="relative min-w-40 flex-1">
-              <span className="sr-only">Search cases</span>
-              <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-slate-500" aria-hidden="true" />
-              <input type="search" value={filters.query} onChange={(e) => changeFilters({ query: e.target.value })}
-                placeholder="Search AWB, brand, customer…" className="ops-field ops-field-search w-full" />
-            </label>
+            {!history && !allViews && (
+              <div role="group" aria-label="Work filters" className="mr-auto flex flex-wrap gap-1.5">
+                <button type="button" aria-pressed={filters.view === 'attention'} onClick={() => switchView(filters.view === 'attention' ? 'active' : 'attention')} className="queue-filter">
+                  <CircleAlert className="size-3.5 text-amber-700" aria-hidden="true" /> Needs attention <span>{counts.attention}</span>
+                </button>
+                <button type="button" aria-pressed={filters.view === 'waiting'} onClick={() => switchView(filters.view === 'waiting' ? 'active' : 'waiting')} className="queue-filter">
+                  Waiting <span>{counts.waiting}</span>
+                </button>
+              </div>
+            )}
             {cities.length > 0 && (
               <select value={filters.city} onChange={(e) => changeFilters({ city: e.target.value })} aria-label="Filter by city" className="ops-field">
                 <option value="">All cities</option>
@@ -160,20 +165,6 @@ export function ExceptionQueue({
             ))}
             <button type="button" onClick={() => reset()} className="ops-link px-1.5">Reset filters</button>
           </div>}
-          {!history && !allViews && (
-            <div role="group" aria-label="Work filters" className="flex flex-wrap items-center gap-2">
-              {!history && (
-                <>
-                  <button type="button" aria-pressed={filters.view === 'attention'} onClick={() => switchView(filters.view === 'attention' ? 'active' : 'attention')} className="queue-filter">
-                    <CircleAlert className="size-3.5 text-amber-700" aria-hidden="true" /> Needs attention <span>{counts.attention}</span>
-                  </button>
-                  <button type="button" aria-pressed={filters.view === 'waiting'} onClick={() => switchView(filters.view === 'waiting' ? 'active' : 'waiting')} className="queue-filter">
-                    Waiting <span>{counts.waiting}</span>
-                  </button>
-                </>
-              )}
-            </div>
-          )}
         </div>
       )}
 

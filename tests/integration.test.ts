@@ -24,7 +24,7 @@ import {
 import { safeTokenEqual } from '../src/lib/auth';
 import { computeIssueBreakdown, computeRecoveryCounts, matchesRecoveryStage } from '../src/lib/stages';
 import { getCaseCities, getCaseQueue, type QueueFilters } from '../src/lib/work-queue';
-import { outreachEvidence, requestEvidence, resolutionSource } from '../src/lib/case-evidence';
+import { outreachEvidence, requestEvidence, resolutionSource, summarizeOperations } from '../src/lib/case-evidence';
 import { describeReminder, getReminderAction } from '../src/lib/reminder-policy';
 import { getDemoSession } from '../src/lib/demo-session';
 import { AddressDataUnavailableError, decodeCase, encodeCase } from '../src/lib/address-protection';
@@ -139,6 +139,27 @@ test('Display formatters show India time and rupee grouping without changing sto
   assert.match(formatIst('2026-12-28T01:15:00Z'), /28 Dec.*06:45.*IST/);
   assert.equal(formatIst('invalid'), 'Unavailable');
   assert.equal(formatInr(123456.5), '₹1,23,456.50');
+});
+
+test('Operations brief separates recorded attention from unblocked customer confirmations', () => {
+  const pending: ConversationCase['pending_action'] = {
+    type: 'reattempt', summary_text: 'Confirm delivery reattempt', payload: {}, idempotency_key: 'fixture',
+  };
+  const waiting = {
+    id: 'waiting', status: 'AWAITING_CUSTOMER' as CaseStatus, opted_out: false, human_takeover: false,
+    final_delivery_status: null, pending_action: null,
+  };
+  const confirming = { ...waiting, id: 'confirming', status: 'AWAITING_CONFIRMATION' as const, pending_action: pending };
+  const cases = [waiting, confirming,
+    { ...confirming, id: 'takeover', human_takeover: true },
+    { ...confirming, id: 'stopped', opted_out: true },
+    { ...confirming, id: 'missing-proposal', pending_action: null },
+    { ...confirming, id: 'delivered', final_delivery_status: 'DELIVERED' as const },
+    { ...waiting, id: 'uncertain', status: 'ACTION_UNCERTAIN' as const },
+  ];
+  const summary = summarizeOperations(cases);
+  assert.deepEqual(summary.confirmations.map((c) => c.id), ['confirming']);
+  assert.deepEqual(summary.attention.map((c) => c.id), ['takeover', 'uncertain']);
 });
 
 test('Active queue keeps actionable cases ahead of routine work and keeps terminal conversations in history', () => {

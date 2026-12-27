@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
+import './control-center.css';
 import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  ArrowDownRight,
   Bell,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -17,8 +20,10 @@ import {
   Layers3,
   Menu,
   MessageSquare,
+  PackageOpen,
   Plus,
   RefreshCw,
+  Search,
   Send,
   Settings2,
   ShieldAlert,
@@ -33,13 +38,14 @@ import {
   computeRecoveryCounts,
   type RecoveryStageKey,
 } from '@/lib/stages';
-import { IssueBreakdown, RecoveryFlowHero } from '@/components/RecoveryHero';
+import { CityBreakdown, IssueBreakdown, RecoveryFlowHero } from '@/components/RecoveryHero';
+import { OperationsBrief } from '@/components/OperationsBrief';
 import { ACTION_LABELS, LANG_LABELS, REASON_LABELS, STATUS_META } from '@/components/case-status';
 import { ExceptionQueue, nextCaseStep } from '@/components/exception-queue';
 import { getCaseCities, isCaseHistory, needsCaseAttention, type QueueFilters } from '@/lib/work-queue';
 import { useSandboxCreate } from '@/lib/use-sandbox-create';
 import { describeReminder, getReminderAction } from '@/lib/reminder-policy';
-import { outreachEvidence, requestEvidence, resolutionSource } from '@/lib/case-evidence';
+import { outreachEvidence, requestEvidence, resolutionSource, summarizeOperations } from '@/lib/case-evidence';
 import { formatInr, formatIst } from '@/lib/display-format';
 import { exampleLimit } from '@/lib/sandbox-examples';
 
@@ -215,6 +221,7 @@ export default function DeliveryExceptionsPage() {
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const mobileNavRef = useDialogFocus<HTMLDivElement>(mobileNavOpen);
 
   // Filters & tabs
   const [queueFilters, setQueueFilters] = useState<QueueFilters>(initialQueue);
@@ -331,6 +338,7 @@ export default function DeliveryExceptionsPage() {
   const dismissGuide = () => {
     setShowGuide(false);
     try { localStorage.setItem('dellos:guide-dismissed', '1'); } catch { /* Dismiss for this visit. */ }
+    document.getElementById('examples-action')?.focus({ preventScroll: true });
   };
 
   const loadExamples = async () => {
@@ -405,16 +413,19 @@ export default function DeliveryExceptionsPage() {
   const stageCounts = useMemo(() => computeRecoveryCounts(allCases), [allCases]);
   const examplesLoaded = examplesCount !== null || allCases.filter((c) => c.sandbox_example).length >= exampleLimit;
   const issueBreakdown = useMemo(() => computeIssueBreakdown(allCases), [allCases]);
-  const attentionCount = useMemo(() => allCases.filter(needsCaseAttention).length, [allCases]);
+  const operationsBrief = useMemo(() => summarizeOperations(allCases), [allCases]);
   const activeCities = useMemo(() => getCaseCities(allCases).filter((city) => city.active > 0)
-    .sort((a, b) => b.active - a.active || a.label.localeCompare(b.label)).slice(0, 4), [allCases]);
-  const openQueue = (filters: Partial<QueueFilters>) => {
-    setQueueFilters({ ...initialQueue, ...filters });
+    .sort((a, b) => b.active - a.active || a.label.localeCompare(b.label)), [allCases]);
+  const jumpToQueue = () => {
     document.getElementById('queue-title')?.focus();
   };
+  const openQueue = (filters: Partial<QueueFilters>, jump = true) => {
+    setQueueFilters({ ...initialQueue, ...filters });
+    if (jump) jumpToQueue();
+  };
 
-  const selectRecoveryStage = (stage: RecoveryStageKey | null) => {
-    openQueue({ stage, view: stage === 'needs_attention' ? 'attention' : stage ? 'all' : 'active' });
+  const selectRecoveryStage = (stage: RecoveryStageKey | null, keyboard: boolean) => {
+    openQueue({ stage, view: stage === 'needs_attention' ? 'attention' : stage ? 'all' : 'active' }, keyboard);
   };
 
   const selectedSummary = allCases.find((c) => c.conversation_id === selectedId);
@@ -607,7 +618,7 @@ export default function DeliveryExceptionsPage() {
             aria-modal={wideWorkspace ? undefined : true}
             aria-labelledby="workspace-heading"
             className={wideWorkspace
-              ? 'ops-surface flex min-h-[540px] flex-col overflow-hidden'
+              ? 'ops-surface case-panel flex min-h-[540px] flex-col overflow-hidden'
               : 'flex h-dvh w-full max-w-[640px] flex-col overflow-y-auto bg-white shadow-2xl motion-safe:animate-[dellosSlideIn_200ms_ease-out]'}
           >
             <header className="case-workspace-header shrink-0" key={`header-${selected.conversation_id}`}>
@@ -643,7 +654,7 @@ export default function DeliveryExceptionsPage() {
                 <button
                   disabled={busy || selected.opted_out}
                   onClick={() => void handleTakeover(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
                 >
                   <Hand className="h-3.5 w-3.5" /> Take over
                 </button>
@@ -921,75 +932,33 @@ export default function DeliveryExceptionsPage() {
       );
 
   return (
-    <div className="flex min-h-screen overflow-x-clip text-slate-900">
-      {/* Deep Navy Sidebar Rail */}
-      <aside className="ops-nav sticky top-0 hidden h-dvh w-[184px] shrink-0 self-start flex-col text-slate-300 lg:flex">
-        <div className="flex h-14 items-center gap-2.5 border-b border-white/10 px-4">
-          <div className="ops-brand-mark">
-            D
-          </div>
-          <div className="leading-tight">
-            <div className="text-sm font-semibold tracking-tight text-white">DellOS</div>
-            <div className="text-[10px] font-medium text-teal-300/85">NDR Rescue Control</div>
-          </div>
-        </div>
-
-        <nav className="flex-1 space-y-1 p-2.5 text-[13px] font-medium">
-          <div aria-current="page" className="ops-nav-current flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-white">
-            <Inbox className="h-4 w-4 text-teal-300" />
-            <span>Delivery exceptions</span>
-          </div>
-          <Link
-            href={selected ? `/chat?caseId=${selected.conversation_id}` : '/chat'}
-            className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-slate-300 transition hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
-          >
-            <span className="flex items-center gap-2.5">
-              <MessageSquare className="h-4 w-4" />
-              <span>Customer chat</span>
-            </span>
-            <span className="rounded-full bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300 ring-1 ring-amber-400/30">
-              Sim
-            </span>
+    <div className="control-center flex min-h-screen overflow-x-clip text-slate-900">
+      <aside className="control-rail" aria-label="DellOS">
+        <div className="control-brand" title="DellOS"><PackageOpen aria-hidden="true" /></div>
+        <nav aria-label="Operations navigation">
+          <a href="#main-content" aria-current="page" aria-label="Delivery exceptions" title="Delivery exceptions">
+            <Inbox aria-hidden="true" />
+          </a>
+          <Link href={selected ? `/chat?caseId=${selected.conversation_id}` : '/chat'} aria-label="Simulated customer chat" title="Simulated customer chat">
+            <MessageSquare aria-hidden="true" />
           </Link>
-          <button
-            onClick={() => {
-              void fetchBrands();
-              setShowBrandModal(true);
-            }}
-            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-300 transition hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
-          >
-            <Settings2 className="h-4 w-4" />
-            <span>Brand rules</span>
-          </button>
-          <button
-            onClick={() => setShowSystemStatus(true)}
-            className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-slate-300 transition hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
-          >
-            <span className="flex items-center gap-2.5">
-              <Activity className="h-4 w-4" />
-              <span>System status</span>
-            </span>
-            <span
-              className={`h-2 w-2 rounded-full ${
-                systemOk === true ? 'bg-teal-400' : systemOk === false ? 'bg-rose-400' : 'bg-slate-500'
-              }`}
-              title={systemOk === true ? 'Healthy' : systemOk === false ? 'Degraded' : 'Not checked'}
-            />
-          </button>
+          <button type="button" aria-label="Brand rules" title="Brand rules" onClick={() => {
+            void fetchBrands();
+            setShowBrandModal(true);
+          }}><Settings2 aria-hidden="true" /></button>
         </nav>
-
-        <div className="border-t border-white/10 p-3.5 text-[11px] leading-relaxed text-slate-400">
-          <div className="mb-1 inline-flex rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[9px] font-semibold text-amber-200">
-            Public Sandbox Demo
-          </div>
-          <div className="text-[10px]">Open for judging (no login). Web chat is simulated against the TMS sandbox; no real WhatsApp sent.</div>
-        </div>
+        <button type="button" className="control-rail-health" onClick={() => setShowSystemStatus(true)}
+          aria-label={`System status: ${systemOk === true ? 'healthy' : systemOk === false ? 'degraded' : 'not checked'}`} title="System status">
+          <Activity aria-hidden="true" />
+          <span aria-hidden="true" data-health={systemOk === true ? 'ok' : systemOk === false ? 'degraded' : 'unknown'} />
+        </button>
       </aside>
 
       {/* Mobile Nav Drawer */}
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="w-64 bg-white p-4 shadow-xl">
+          <div ref={mobileNavRef} role="dialog" aria-modal="true" aria-label="Operations navigation"
+            className="w-64 bg-white p-4 shadow-xl motion-safe:animate-[dellosFadeIn_180ms_ease-out]">
             <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3">
               <span className="text-sm font-semibold">DellOS Operations</span>
               <button onClick={() => setMobileNavOpen(false)} className="rounded p-1 hover:bg-slate-100" aria-label="Close navigation">
@@ -1024,63 +993,63 @@ export default function DeliveryExceptionsPage() {
               </button>
             </div>
           </div>
-          <button className="flex-1 bg-slate-900/40" onClick={() => setMobileNavOpen(false)} aria-label="Close overlay" />
+          <button className="flex-1 bg-slate-900/40" onClick={() => setMobileNavOpen(false)} aria-label="Close overlay" tabIndex={-1} />
         </div>
       )}
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Header */}
-        <header className="ops-topbar sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-5">
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              <button
-                onClick={() => setMobileNavOpen(true)}
-                className="shrink-0 rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 lg:hidden"
-                aria-label="Open menu"
-              >
-                <Menu className="h-4 w-4" />
+        <header className="control-topbar">
+          <div className="control-topbar-inner">
+            <div className="control-heading">
+              <button type="button" className="ops-icon-button control-mobile-menu"
+                onClick={() => setMobileNavOpen(true)} aria-label="Open menu" aria-expanded={mobileNavOpen}>
+                <Menu className="size-5" aria-hidden="true" />
               </button>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-xl font-semibold tracking-tight text-slate-950 sm:text-2xl">Delivery exceptions</h1>
-                  <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-900">
-                    Sandbox Demo (no login)
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-500">
-                  Track customer replies and transport updates in this sandbox.
-                </p>
+              <div>
+                <div className="control-product"><span>DellOS</span><span aria-hidden="true">/</span> NDR Recovery</div>
+                <h1>Delivery exceptions</h1>
               </div>
             </div>
 
-            <div className="flex w-full flex-wrap items-center justify-end gap-1.5 sm:w-auto">
-              {/* Quiet UI reload (clearly distinct from TMS fetch) */}
-              <button
-                onClick={() => void fetchAll(true)}
-                disabled={refreshing}
-                title="Reload stored cases in this view (does not poll the TMS)"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-200 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                <span>Refresh view</span>
+            <div className="control-search-row">
+              <form className="control-search" role="search" onSubmit={(event) => {
+                event.preventDefault();
+                jumpToQueue();
+              }}>
+                <label className="sr-only" htmlFor="dashboard-search">Search cases</label>
+                <Search aria-hidden="true" />
+                <input id="dashboard-search" type="search" placeholder="Search AWB, brand or city…" value={queueFilters.query}
+                  onChange={(event) => changeFilters({ query: event.target.value })} />
+              </form>
+              <button type="button" className="control-queue-jump ops-secondary" onClick={jumpToQueue}>
+                Queue <ArrowDownRight className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="control-header-actions">
+              <button type="button" onClick={() => void fetchAll(true)} disabled={refreshing}
+                aria-label="Refresh view" title="Refresh view" className="ops-icon-button header-refresh">
+                <RefreshCw aria-hidden="true" className={`size-4 ${refreshing ? 'motion-safe:animate-spin' : ''}`} />
               </button>
 
               {/* Secondary grouped sandbox & system tools */}
               <div className="relative">
                 <button
                   type="button"
+                  aria-label="Sandbox tools"
                   aria-expanded={showToolsMenu}
-                  aria-haspopup="menu"
+                  aria-controls={showToolsMenu ? 'sandbox-tools' : undefined}
                   onClick={() => setShowToolsMenu((v) => !v)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                  className="ops-secondary header-tools"
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
                       systemOk === true ? 'bg-teal-500' : systemOk === false ? 'bg-rose-500' : 'bg-slate-300'
                     }`}
                   />
-                  <span>Sandbox tools</span>
+                  <Settings2 className="header-tools-icon size-4" aria-hidden="true" />
+                  <span className="header-tools-label">Sandbox tools</span>
                   <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition ${showToolsMenu ? 'rotate-180' : ''}`} />
                 </button>
                 {showToolsMenu && (
@@ -1088,15 +1057,17 @@ export default function DeliveryExceptionsPage() {
                     <button
                       type="button"
                       aria-label="Close tools menu"
+                      tabIndex={-1}
                       className="fixed inset-0 z-30 cursor-default"
                       onClick={() => setShowToolsMenu(false)}
                     />
                     <div
-                      role="menu"
-                      className="absolute right-0 z-40 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 text-xs shadow-lg motion-safe:animate-[dellosFadeIn_140ms_ease-out]"
+                      id="sandbox-tools"
+                      role="group"
+                      aria-label="Sandbox tools"
+                      className="control-tools-panel absolute z-40 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 text-xs shadow-lg motion-safe:animate-[dellosFadeIn_140ms_ease-out]"
                     >
                       <button
-                        role="menuitem"
                         onClick={() => {
                           setShowToolsMenu(false);
                           setPollError(null);
@@ -1111,7 +1082,6 @@ export default function DeliveryExceptionsPage() {
                         </span>
                       </button>
                       <button
-                        role="menuitem"
                         onClick={() => {
                           setShowToolsMenu(false);
                           void fetchBrands();
@@ -1126,7 +1096,6 @@ export default function DeliveryExceptionsPage() {
                         </span>
                       </button>
                       <button
-                        role="menuitem"
                         onClick={() => {
                           setShowToolsMenu(false);
                           setShowSystemStatus(true);
@@ -1151,27 +1120,28 @@ export default function DeliveryExceptionsPage() {
                 )}
               </div>
 
-              <button onClick={() => setShowCreateTestModal(true)} className="ops-secondary">
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Create test case
+              <button type="button" onClick={() => setShowCreateTestModal(true)} className="ops-secondary header-create">
+                <Plus className="size-4" aria-hidden="true" /> Create test case
               </button>
-              <button type="button" className="ops-primary" aria-disabled={loading || examplesLoading}
+              <button id="examples-action" type="button" className="ops-primary header-examples" aria-disabled={loading || examplesLoading}
                 aria-describedby={examplesError ? 'examples-error' : undefined}
                 onClick={() => {
                   if (loading || examplesLoading) return;
                   if (examplesLoaded) openQueue({ view: 'all' });
                   else void loadExamples();
                 }}>
-                <Layers3 className="size-4" aria-hidden="true" />
+                {examplesLoading ? <RefreshCw className="size-4 motion-safe:animate-spin" aria-hidden="true" /> : <Layers3 className="size-4" aria-hidden="true" />}
                 {examplesLoading ? 'Loading examples…' : examplesLoaded ? 'Browse cases' : examplesError ? 'Retry loading examples' : 'Load sandbox examples'}
               </button>
             </div>
+            <p className="control-disclosure"><span>Public sandbox</span> No login · Customer chat is simulated</p>
           </div>
         </header>
 
         {toast && (
           <div
             role="status"
-            className={`fixed right-4 top-16 z-50 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-md ${
+            className={`control-toast fixed z-50 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-md ${
               toast.type === 'ok'
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                 : 'border-rose-200 bg-rose-50 text-rose-900'
@@ -1181,21 +1151,21 @@ export default function DeliveryExceptionsPage() {
           </div>
         )}
 
-        <main className="mx-auto flex w-full min-w-0 max-w-[1600px] flex-1 flex-col gap-4 px-3 py-4 sm:px-6 sm:py-6">
+        <main id="main-content" className="control-main">
           {examplesLoading && <p role="status" className="ops-inline-note">Reading up to six records from an isolated mock TMS tenant. This may take a few seconds.</p>}
           {examplesError && <p role="alert" id="examples-error" className="ops-inline-note ops-inline-error">{examplesError}</p>}
           {caseLinkUnavailable && <p role="status" className="ops-inline-note">This case link is unavailable in this sandbox session.</p>}
           {showGuide && (
-            <section className="judge-guide" aria-labelledby="judge-guide-title">
-              <div>
-                <h2 id="judge-guide-title">Try a delivery exception</h2>
+            <section className="judge-guide control-guide" aria-label="First-visit guide">
+              <details>
+                <summary><BookOpen aria-hidden="true" /><strong>Try the sandbox</strong><span>Load examples, reply in chat, and check the TMS result.</span><ChevronDown aria-hidden="true" /></summary>
                 <ol>
                   <li>Load sandbox examples and open a case.</li>
                   <li>Use <strong>Customer chat</strong> to reply and confirm an action.</li>
-                  <li>Return to check <strong>Timeline</strong> and the TMS result.</li>
+                  <li>Return to check the <strong>Activity timeline</strong> and TMS result.</li>
                 </ol>
                 <p>One example starts in human takeover. Choose a waiting case to try automation.</p>
-              </div>
+              </details>
               <button type="button" className="ops-icon-button" onClick={dismissGuide} aria-label="Dismiss first-visit guide">
                 <X className="size-4" aria-hidden="true" />
               </button>
@@ -1219,11 +1189,9 @@ export default function DeliveryExceptionsPage() {
             </div>
           )}
 
-          <section aria-labelledby="metrics-heading" className="ops-overview space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 id="metrics-heading" className="text-sm font-semibold text-slate-900">Session overview</h2>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
+          <section aria-labelledby="metrics-heading">
+            <h2 id="metrics-heading" className="sr-only">Session metrics</h2>
+            <div className="control-kpis">
             <KpiCard
               label="Simulated outreach"
               value={
@@ -1255,12 +1223,12 @@ export default function DeliveryExceptionsPage() {
               accent="teal"
             />
             <KpiCard
-              label="Rescued %"
+              label="Rescue rate"
               value={metrics?.delivery_data_available ? `${metrics.rescued_pct}%` : 'Unavailable'}
               meta={
                 metrics?.delivery_data_available
                   ? 'Delivered ÷ with POD'
-                  : 'POD feed unavailable'
+                  : 'No final delivery evidence'
               }
               definition="Actual delivered shipments divided by shipments with final POD status. Reschedules are never counted as delivered."
               icon={<AlertCircle className="h-3.5 w-3.5 text-slate-500" />}
@@ -1276,7 +1244,7 @@ export default function DeliveryExceptionsPage() {
               }
               meta={
                 metrics && metrics.avg_time_to_resolve_minutes !== null
-                  ? `Median (avg ${metrics.avg_time_to_resolve_minutes}m)`
+                  ? `Median · Avg ${metrics.avg_time_to_resolve_minutes} min`
                   : 'No resolved cases yet'
               }
               definition="Median minutes from case creation until conversation reached a terminal resolution."
@@ -1285,55 +1253,38 @@ export default function DeliveryExceptionsPage() {
             />
           </div>
           </section>
-          <RecoveryFlowHero counts={stageCounts} total={allCases.length} loading={loading} activeStage={queueFilters.stage}
-            onSelectStage={selectRecoveryStage} />
+          <div className="control-analytics">
+            <RecoveryFlowHero counts={stageCounts} total={allCases.length} loading={loading}
+              unavailable={Boolean(loadError) && !allCases.length} activeStage={queueFilters.stage} onJump={jumpToQueue}
+              onSelectStage={selectRecoveryStage} />
+            <OperationsBrief summary={operationsBrief} loading={loading} unavailable={Boolean(loadError) && !allCases.length}
+              onOpen={(id, trigger) => openCase(id, trigger, true)}
+              onReview={() => openQueue({ view: operationsBrief.attention.length ? 'attention' : 'active' })} />
+          </div>
           {!loading && allCases.length > 0 && (
-            <div className="ops-triage-grid">
-              <section aria-labelledby="attention-heading" className="ops-triage-panel ops-triage-attention">
-                <div className="min-w-0">
-                  <h2 id="attention-heading"><AlertTriangle className="size-4" aria-hidden="true" /> Needs attention</h2>
-                  <p>{attentionCount ? `${attentionCount} ${attentionCount === 1 ? 'case needs' : 'cases need'} ops review` : 'No active cases need ops review'}</p>
-                </div>
-                {attentionCount > 0 && <button type="button" className="queue-filter"
-                  aria-pressed={queueFilters.view === 'attention'} onClick={() => openQueue({ view: 'attention' })}>Review cases</button>}
-              </section>
-              <section aria-labelledby="city-heading" className="ops-triage-panel ops-triage-cities">
-                <div className="min-w-0">
-                  <h2 id="city-heading">Cases by city</h2>
-                  <p>{activeCities.length > 0 ? 'Active queue' : 'No active cases with a recorded city'}</p>
-                </div>
-                {activeCities.length > 0 && (
-                  <div role="group" aria-label="Open active cases by city" className="ops-city-list">
-                    {activeCities.map(({ key, label, active }) => (
-                      <button type="button" key={key} className="queue-filter"
-                        aria-pressed={queueFilters.view === 'active' && queueFilters.city === key}
-                        onClick={() => openQueue({ city: key })}>
-                        {label} <span>{active}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
+            <div className="control-breakdowns">
+              <IssueBreakdown items={issueBreakdown} activeReason={queueFilters.issue}
+                reasonLabels={REASON_LABELS} onSelectReason={(issue) => openQueue(issue ? { issue, view: 'all' } : {})} />
+              <CityBreakdown cities={activeCities} activeCity={queueFilters.view === 'active' ? queueFilters.city : ''}
+                onSelectCity={(city) => openQueue({ city })} />
             </div>
           )}
 
-          <div className={wideWorkspace && allCases.length > 0 ? 'ops-workbench' : 'min-w-0'}>
+          <div className={wideWorkspace && allCases.length > 0 ? 'ops-workbench control-workbench' : 'min-w-0 control-workbench'}>
             <ExceptionQueue cases={allCases} filters={queueFilters} changeFilters={changeFilters}
               selectedId={selectedId} loading={loading} loadError={loadError} now={nowMs}
               onOpen={openCase} onCreate={() => setShowCreateTestModal(true)} onLoadExamples={loadExamples}
               loadingExamples={examplesLoading} examplesFailed={Boolean(examplesError)} />
             {wideWorkspace && allCases.length > 0 && (caseWorkspace ?? (
               <section className="ops-surface case-workspace-placeholder" aria-labelledby="workspace-placeholder">
-                <div className="rounded-xl bg-blue-50 p-3 text-blue-700"><MessageSquare className="size-6" aria-hidden="true" /></div>
-                <h2 id="workspace-placeholder" className="text-base font-semibold text-slate-900">Choose a case</h2>
-                <p className="max-w-xs text-sm leading-relaxed text-slate-600">Open a shipment to review the customer’s reply, take over or verify a TMS update.</p>
+                <div className="workspace-empty-icon"><MessageSquare className="size-6" aria-hidden="true" /></div>
+                <h2 id="workspace-placeholder">Case workspace</h2>
+                <p>Choose a case to open its conversation, timeline and TMS result.</p>
               </section>
             ))}
           </div>
           {(!wideWorkspace || !allCases.length) && caseWorkspace}
 
-          {issueBreakdown.length > 0 && <IssueBreakdown items={issueBreakdown} activeReason={queueFilters.issue}
-            reasonLabels={REASON_LABELS} onSelectReason={(issue) => openQueue(issue ? { issue, view: 'all' } : {})} />}
 
         </main>
       </div>
@@ -1589,51 +1540,19 @@ function KpiCard({
   muted?: boolean;
   accent?: 'sky' | 'teal' | 'amber' | 'navy' | 'muted';
 }) {
-  const accentBorder =
-    accent === 'sky'
-      ? 'border-l-sky-500'
-      : accent === 'teal'
-        ? 'border-l-teal-500'
-        : accent === 'amber'
-          ? 'border-l-amber-500'
-          : accent === 'navy'
-            ? 'border-l-[#0f1f3d]'
-            : 'border-l-slate-300';
-  const iconWell =
-    accent === 'sky'
-      ? 'bg-sky-50 ring-sky-200/70'
-      : accent === 'teal'
-        ? 'bg-teal-50 ring-teal-200/70'
-        : accent === 'amber'
-          ? 'bg-amber-50 ring-amber-200/70'
-          : accent === 'navy'
-            ? 'bg-slate-100 ring-slate-200'
-            : 'bg-slate-100 ring-slate-200';
   return (
-    <div
-      className={`dellos-card flex items-center justify-between gap-2 rounded-xl border border-slate-200/90 border-l-[3px] bg-white px-3 py-2.5 transition motion-safe:duration-200 motion-safe:hover:-translate-y-px hover:border-slate-300 ${accentBorder}`}
-    >
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[11px] font-semibold text-slate-600">{label}</span>
-          <button
-            type="button"
-            title={definition}
-            aria-label={`${label} definition: ${definition}`}
-            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
-          >
-            <Info className="h-3 w-3" />
-          </button>
-        </div>
-        <div className={`mt-0.5 break-words text-lg font-bold leading-tight tracking-tight tabular-nums sm:text-xl ${muted ? 'text-slate-500' : 'text-[#0f1f3d]'}`}>
-          {value}
-        </div>
-        <div className="mt-0.5 text-[11px] text-slate-500">{meta}</div>
+    <article className="control-kpi" data-accent={accent} data-unavailable={Boolean(muted)}>
+      <div className="kpi-label">
+        <span aria-hidden="true" className="kpi-icon">{icon}</span>
+        <h3>{label}</h3>
+        <details className="kpi-definition">
+          <summary aria-label={`About ${label}`}><Info className="size-3.5" aria-hidden="true" /></summary>
+          <p>{definition}</p>
+        </details>
       </div>
-      <span aria-hidden="true" className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1 xl:flex ${iconWell}`}>
-        {icon}
-      </span>
-    </div>
+      <p className="kpi-value">{value}</p>
+      <p className="kpi-meta">{meta}</p>
+    </article>
   );
 }
 
