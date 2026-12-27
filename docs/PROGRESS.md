@@ -2,6 +2,12 @@
 
 The takeover started from baseline `f3a2afd` on `main`. The client brief, kickoff transcript and pilot pack v1.1 were read. The checked-in 300 conversations match the supplied pilot pack byte for byte. At the start of the audit the public deployment served the earlier open sandbox version.
 
+## Logistics control center redesign
+
+- Started from `19a0250`. The dashboard now has an icon rail, header search, four session KPIs, a staged recovery chart and an Operations Brief above the issue and city breakdowns. The queue and case workspace keep their existing data and actions. The Brief separates recorded desk attention from unblocked confirmation proposals. The chart uses session counts and retains the final-delivery evidence requirement.
+- Chrome at 1440px and true 390px used a disposable SQLite database and loopback TMS with the same six synthetic records for both designs. Verified search, chart, city and queue filters, onboarding, keyboard focus, reduced motion, opening from the Brief, test case creation, example replay, chat confirmation, reminder gating, timeline, STOP and foreign-session denial. Seven priority text and background pairs met 4.5:1 in a targeted contrast check. The chart and case interaction sequence was captured from Chrome.
+- Four focused checks, the full 61-test suite, typecheck and production build passed. The supplied evaluation returned 285 passes, zero failures and 15 STOP-policy conflicts. The existing local database hash was unchanged. No API handlers, scheduler settings or dependencies changed.
+
 ## Representative judge workspace
 
 - Started from clean `main` at `78f3cde`. A freshly provisioned competition tenant returned 2,000 open cases and zero closed cases. Its first two pages had all five pilot issues, ten brands and ten recorded cities. Address records had city, street and pincode fields. The public TMS contract supports paginated open or closed intake and a separate create endpoint for reason, language and customer name. The TMS selects the brand and city when creating a case.
